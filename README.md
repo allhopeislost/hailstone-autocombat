@@ -208,8 +208,9 @@ health falls below the mark you set on the Rest page, or when the server does no
 Auto Combat is an ordinary player script, so your `hailstone.cfg` decides whether it runs at all
 (`[scripts] player = on` and the capabilities in `player_caps`). It needs `read`, `commands` (for its `/autocombat`
 command and `/pet`), `target`, `actions`, `move`, `ui`, `packets` for the Mob Con faction filter (without
-it, Hunter skips every mob whose standing it would have to ask for while any standing is unticked), and `chat` for
-the Project Triune pet order (`/say #petcmd attack all`).
+it, Hunter skips every mob whose standing it would have to ask for while any standing is unticked). `chat` is only
+needed on Project Triune, for its pet order (`/say #petcmd attack all`); on every other server the pet is sent with
+`/pet attack` and the add-on never speaks, so `chat` can stay off there.
 
 You can also turn single modes off:
 

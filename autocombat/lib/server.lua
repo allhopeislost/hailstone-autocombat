@@ -26,14 +26,18 @@ local function is_triune(server)
   return false
 end
 
--- True on Project Triune. A missing or failing hs.server() is false, never an error.
+-- True on Project Triune. `now` is a millisecond clock (init passes mq.gettime()); without one, the wall clock in
+-- milliseconds. A missing or failing hs.server() is false, never an error, and so is a returned table whose fields raise.
 function M.triune(hs, now)
   now = tonumber(now) or os.time() * 1000
   if cache.hs == hs and now >= cache.at and now - cache.at < M.CACHE_MS then return cache.triune end
   local triune = false
   if type(hs) == "table" and type(hs.server) == "function" then
     local ok, server = pcall(hs.server)
-    triune = ok and is_triune(server) or false
+    if ok then
+      local read_ok, answer = pcall(is_triune, server)
+      triune = read_ok and answer or false
+    end
   end
   cache.hs, cache.at, cache.triune = hs, now, triune
   return triune

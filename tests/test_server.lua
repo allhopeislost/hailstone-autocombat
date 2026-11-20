@@ -37,18 +37,23 @@ end)
 case('server: no usable server answer means /pet attack, without an error', function()
   local cases = {
     { nil, 'no hs' },
+    { false, 'hs is false' },
+    { 'hs', 'hs is a string' },
     { {}, 'no server function' },
     { { server = 'not a function' }, 'server is not a function' },
     { { server = function() return nil end }, 'nil answer' },
     { { server = function() return 'Project Triune' end }, 'answer is not a table' },
     { { server = function() error('server read denied') end }, 'raising server' },
+    { { server = function() return setmetatable({}, { __index = function() error('field denied') end }) end },
+      'a field raises' },
   }
   for i, c in ipairs(cases) do
-    local ok, order = pcall(server.pet_order, c[1], 100 + i)
+    -- Reversed: triune reads for real, then pet_order answers from that read's cache entry.
+    local read, triune = pcall(server.triune, c[1], 100 + i)
+    check(read and triune == false, c[2] .. ': not triune')
+    local ok, order = pcall(server.pet_order, c[1], 200 + i)
     check(ok, c[2] .. ': no error')
     eq(order, '/pet attack', c[2] .. ': the client order')
-    local read, triune = pcall(server.triune, c[1], 200 + i)
-    check(read and triune == false, c[2] .. ': not triune')
   end
 end)
 
@@ -66,4 +71,16 @@ case('server: the server is read once in the window and again after it', functio
   check(not server.triune(hs, t + server.CACHE_MS), 'read again after the window')
   eq(reads, 2, 'the answer is read again')
   eq(server.pet_order(hs, t + server.CACHE_MS), '/pet attack', 'and the new answer is used')
+end)
+
+case('server: a backwards clock reads the server again', function()
+  local reads, value = 0, { world = 'Project Triune' }
+  local hs = { server = function() reads = reads + 1 return value end }
+  local t = 200000
+  check(server.triune(hs, t), 'read at t')
+  eq(reads, 1, 'one read')
+  value = { world = 'Some Other Server' }
+  check(not server.triune(hs, t - 1), 'a backwards clock is not trusted')
+  eq(reads, 2, 'the answer is read again')
+  eq(server.pet_order(hs, t - 1), '/pet attack', 'and the new answer is used')
 end)

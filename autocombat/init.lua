@@ -104,7 +104,7 @@ end
 
 local act = {
   cmd = function(line) mq.cmd(line) end,
-  pet_attack = function() mq.cmd(server_mod.pet_order(hs)) end,
+  pet_attack = function() mq.cmd(server_mod.pet_order(hs, mq.gettime())) end,
   use = function(kind, name) return hs.use_ability(kind, name) end,
   delay = function(ms, fn) mq.delay(ms, fn) end,
   casting = function() return mq.TLO.Me.Casting() ~= nil end,

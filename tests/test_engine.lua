@@ -273,7 +273,7 @@ case("engine: pause calls the pet back and turns off the attack Auto Combat star
   local pet = fake.spawn({ id = 2, npc = false })
   engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet }), s, io)
   check(io.has("/attack on"), "attacking")
-  check(io.has("/pet attack"), "pet sent")
+  eq(io.pet_attacks, 1, "pet sent")
   io.clear()
   engine.pause(e, io)
   check(io.has("/pet back off"), "pet called back")
