@@ -17,6 +17,7 @@
 --
 -- The extended target window (the Modern pack's, through its lib/xtarget.lua) gets Force (fight this one first, until
 -- it dies) and Ignore (leave it alone while anything else is on the list) on each mob.
+-- On Project Triune the pet attack goes out as the server's own order (/say #petcmd attack all), not /pet attack.
 --
 -- /autocombat [show | settings | on | off | toggle | burn [on|off] | force | ignore |
 --             mode manual|hunter|assist | style full|partial | camp | status]
@@ -31,6 +32,7 @@ local world_mod = require('lib.world')
 local rules = require('lib.rules')
 local mobcon = require('lib.mobcon')
 local whitelist = require('lib.whitelist')
+local server_mod = require('lib.server')
 
 local NAME = "autocombat"
 local TICK_MS = 100
@@ -102,6 +104,7 @@ end
 
 local act = {
   cmd = function(line) mq.cmd(line) end,
+  pet_attack = function() mq.cmd(server_mod.pet_order(hs)) end,
   use = function(kind, name) return hs.use_ability(kind, name) end,
   delay = function(ms, fn) mq.delay(ms, fn) end,
   casting = function() return mq.TLO.Me.Casting() ~= nil end,

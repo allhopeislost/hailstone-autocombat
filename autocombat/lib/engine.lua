@@ -3,6 +3,7 @@
 --
 -- io = {
 --   cmd(line),                  a command line (/target id 5, /cast 3, /attack on, /stick ..., /nav ...)
+--   pet_attack(),               sends the pet at the fight target (the server's own order on Project Triune)
 --   use(kind, name) -> bool,    a skill, combat ability or AA (hailstone.use_ability)
 --   delay(ms [, until_fn]),     waits inside the script's coroutine
 --   casting() -> bool,          the player is casting now (read fresh, after a delay)
@@ -330,7 +331,7 @@ local function fight(e, world, s, io, f)
     e.attack_on = true
   end
   if s.general.pet_attack and world.pet and not e.pet_sent[f.id] then
-    io.cmd('/pet attack')
+    io.pet_attack()
     e.pet_sent[f.id] = true
     e.pet_out = true
   end
