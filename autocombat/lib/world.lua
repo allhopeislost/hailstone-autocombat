@@ -254,7 +254,15 @@ function M.read(settings, allowed, faction_lookup)
   w.target_id = tonumber(mq.TLO.Target.ID()) or 0
   w.target = w.target_id ~= 0 and spawn_by_id(w.target_id) or nil
   local pet = mq.TLO.Me.Pet
-  if pet() and (tonumber(pet.ID()) or 0) ~= 0 then w.pet = spawn_by_id(pet.ID()) end
+  if pet() and (tonumber(pet.ID()) or 0) ~= 0 then
+    w.pet = spawn_by_id(pet.ID())
+    if w.pet then
+      -- What the pet attacks (Pet.Target). Pet.Combat is a boolean on a client that has both and nil on an older one,
+      -- where Target is nil as well: then the pet's target is unknown, not "none".
+      w.pet.target_known = pet.Combat() ~= nil
+      w.pet.target_id = tonumber(pet.Target.ID()) or 0
+    end
+  end
   w.group, w.assist = group_tables(settings)
   w.nav_active = mq.TLO.Navigation.Active() == true
   w.zone = mq.TLO.Zone.ShortName() or ""

@@ -10,6 +10,7 @@ function M.spawn(t)
     mezzed = t.mezzed, slowed = t.slowed, snared = t.snared, rooted = t.rooted, players_near = t.players_near,
     poisoned = t.poisoned, diseased = t.diseased, cursed = t.cursed,
     owned = t.owned, dead = t.dead == true, faction_con = t.faction_con,
+    target_known = t.target_known, target_id = t.target_id, -- a pet: what it attacks (lib/world.lua)
   }
   if t.buffs then
     s.buffs_known = true

@@ -198,7 +198,19 @@ A mob displaying 0% health can still be alive. Auto Combat keeps fighting it unt
 the zone's spawn list; Hunter then chooses another mob. Health conditions still use the displayed percentage.
 
 Pausing stops what Auto Combat started: its walking or sticking, the auto attack it turned on, and the pet it sent
-(`/pet back off`).
+(`/pet back off`; on Project Triune `#petcmd backoff all`, which reaches every pet). Once the pet's mob is dead there
+is nothing to call back, and nothing is sent. A pet that is not on hold attacks again when a mob hits you.
+
+The server only takes a pet order when the pet is near the mob (150 by default on EQEmu, 200 on NMS, measured from the
+pet). On a client that tells what the pet is attacking (`Pet.Target`), Auto Combat sends the order again until the pet
+is on the mob: after 3 seconds (5 on Project Triune), then each wait twice as long, at most four orders per pet and
+mob. A pet that never takes it is noted once in the log. A pet that was on the mob and leaves it (another mob pulled
+it, or you sent it back) is sent again after 1.5 seconds, at most every 5 seconds and three times per mob, so during
+a fight Auto Combat overrides your own `/pet back off`. No order goes at a mezzed mob (the server would refuse it).
+An order sent while the pet was too far away goes again the moment the pet comes within reach (it caught up, or
+Summon Companion brought it), on any client. A new pet (resummoned mid-fight) is sent at once. No order goes while you
+feign death, since it would put you back on the mob's hate list. A pet that is too far away is noted once per mob in
+the log.
 
 Your own movement keys stop any walk or `/stick` it started. Auto Combat pauses by itself when you die, when your
 health falls below the mark you set on the Rest page, or when the server does not allow the mode.
@@ -207,10 +219,10 @@ health falls below the mark you set on the Rest page, or when the server does no
 
 Auto Combat is an ordinary player script, so your `hailstone.cfg` decides whether it runs at all
 (`[scripts] player = on` and the capabilities in `player_caps`). It needs `read`, `commands` (for its `/autocombat`
-command and `/pet`), `target`, `actions`, `move`, `ui`, `packets` for the Mob Con faction filter (without
+command and `/pet`), `target`, `actions`, `move` and `ui`, and `packets` for the Mob Con faction filter (without
 it, Hunter skips every mob whose standing it would have to ask for while any standing is unticked). `chat` is only
-needed on Project Triune, for its pet order (`/say #petcmd attack all`); on every other server the pet is sent with
-`/pet attack` and the add-on never speaks, so `chat` can stay off there.
+needed on Project Triune, for its pet orders (`/say #petcmd attack all` and `/say #petcmd backoff all`); on every
+other server the pet is sent with `/pet attack` and the add-on never speaks, so `chat` can stay off there.
 
 You can also turn single modes off:
 

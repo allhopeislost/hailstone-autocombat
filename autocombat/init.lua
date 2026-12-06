@@ -105,6 +105,9 @@ end
 local act = {
   cmd = function(line) mq.cmd(line) end,
   pet_attack = function() mq.cmd(server_mod.pet_order(hs, mq.gettime())) end,
+  pet_back_off = function() mq.cmd(server_mod.pet_back_off(hs, mq.gettime())) end,
+  -- Triune's order reaches every pet, so it goes again less often; nil elsewhere: the engine's own gap.
+  pet_retry_ms = function() return server_mod.pet_retry_ms(hs, mq.gettime()) end,
   use = function(kind, name) return hs.use_ability(kind, name) end,
   delay = function(ms, fn) mq.delay(ms, fn) end,
   casting = function() return mq.TLO.Me.Casting() ~= nil end,

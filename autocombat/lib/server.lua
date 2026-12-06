@@ -5,9 +5,12 @@
 local M = {}
 
 M.CACHE_MS = 5000 -- how long a server read is trusted, in milliseconds (the loop runs every 100 ms)
+M.TRIUNE_PET_RETRY_MS = 5000 -- the first gap before Triune's pet order goes again (it reaches every pet at once)
 
 local TRIUNE_ORDER = "/say #petcmd attack all"
 local PET_ATTACK = "/pet attack"
+local TRIUNE_BACK_OFF = "/say #petcmd backoff all"
+local PET_BACK_OFF = "/pet back off"
 
 -- The saved profile folder is project-triune; the server's display name is Project Triune.
 local IDENTITIES = { ["project triune"] = true, ["project-triune"] = true }
@@ -47,6 +50,19 @@ end
 function M.pet_order(hs, now)
   if M.triune(hs, now) then return TRIUNE_ORDER end
   return PET_ATTACK
+end
+
+-- The first gap before the pet order goes again: Triune's own, nil elsewhere (the engine's default applies).
+function M.pet_retry_ms(hs, now)
+  if M.triune(hs, now) then return M.TRIUNE_PET_RETRY_MS end
+  return nil
+end
+
+-- The line to call the pets back: on Triune "#petcmd backoff all" reaches every pet, where /pet back off reaches only
+-- the focused one.
+function M.pet_back_off(hs, now)
+  if M.triune(hs, now) then return TRIUNE_BACK_OFF end
+  return PET_BACK_OFF
 end
 
 return M

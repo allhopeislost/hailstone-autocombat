@@ -17,6 +17,8 @@ case('server: Project Triune is recognized by its world or name', function()
     local hs = hs_returning(value)
     check(server.triune(hs, now), 'triune: ' .. tostring(value.world or value.name))
     eq(server.pet_order(hs, now + 1), '/say #petcmd attack all', 'the petcmd line')
+    eq(server.pet_back_off(hs, now + 1), '/say #petcmd backoff all', 'the petcmd back off line')
+    eq(server.pet_retry_ms(hs, now + 1), server.TRIUNE_PET_RETRY_MS, 'the longer gap')
     now = now + 10000
   end
 end)
@@ -31,6 +33,8 @@ case('server: another server keeps /pet attack', function()
     local hs = hs_returning(value)
     check(not server.triune(hs, 1000), 'not triune: ' .. tostring(value.world or value.name))
     eq(server.pet_order(hs, 1001), '/pet attack', 'the client order')
+    eq(server.pet_back_off(hs, 1001), '/pet back off', 'the client back off')
+    eq(server.pet_retry_ms(hs, 1001), nil, 'the engine gap')
   end
 end)
 
