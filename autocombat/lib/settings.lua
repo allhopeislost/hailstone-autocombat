@@ -53,6 +53,9 @@ function M.defaults()
       pull_name = "",
       max_haters = 2,             -- do not go looking while this many are on you
       give_up = 60,               -- seconds before a walk to a mob is given up (the mob is skipped for 5 minutes)
+      pet_hunt = false,           -- roam: the pet fights; send it from pet_send, stop at pet_stop with sight
+      pet_send = 135,             -- pet hunt: how near the mob is when the pet is sent (at most PET_REACH)
+      pet_stop = 75,              -- pet hunt: how near the player stops, once the mob is in sight
     },
     assist = {
       who = "group",              -- "group": the group's main assist; "name": the name below
@@ -125,6 +128,9 @@ function M.condition(c)
   return out
 end
 
+-- Pet hunt's distances: the pet is sent from at most PET_REACH (stock EQEmu takes the order up to 150 from the pet,
+-- NMS up to 200; the pet trails the player a little), and the player stops no further off than that.
+M.PET_MIN, M.PET_REACH = 10, 140
 M.ROW_KINDS = { "spell", "disc", "aa", "skill", "item" }
 -- The pages of rows, in the order a tick tries them.
 M.LISTS = { "abilities", "spells", "items" }
@@ -231,6 +237,9 @@ function M.repair(given)
   if type(camp) == "table" and tonumber(camp.x) and tonumber(camp.y) and tonumber(camp.z) and type(camp.zone) == "string" then
     out.hunter.camp = { x = tonumber(camp.x), y = tonumber(camp.y), z = tonumber(camp.z), zone = camp.zone }
   end
+  out.hunter.pet_hunt = bool(out.hunter.pet_hunt, d.hunter.pet_hunt)
+  out.hunter.pet_send = number(out.hunter.pet_send, d.hunter.pet_send, M.PET_MIN, M.PET_REACH)
+  out.hunter.pet_stop = number(out.hunter.pet_stop, d.hunter.pet_stop, M.PET_MIN, out.hunter.pet_send)
   if out.hunter.pull_kind ~= "" then
     out.hunter.pull_kind = one_of(out.hunter.pull_kind, { "spell", "disc", "aa", "skill" }, "") -- not an item yet
   end

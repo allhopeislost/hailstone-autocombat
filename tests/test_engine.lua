@@ -139,6 +139,101 @@ case("engine: hunter roams to a mob over the mesh, engages it in reach, and give
   check(io3.has("/nav stop"), "walk stopped")
 end)
 
+case("engine: pet hunt sends the pet from 135, stops at 75 in sight, and fights from there without stick", function()
+  local s, e, io = setup({ mode = "hunter", hunter = { pet_hunt = true },
+    spells = { { name = "Flame Lick", target = "enemy" } } })
+  local pet = fake.spawn({ id = 50, npc = false })
+  local mob = fake.spawn({ id = 20, name = "a bat", x = 100, distance = 200 })
+  local w = fake.world({ hunt = { mob }, spawns = { mob }, paths = { [20] = 220 }, pet = pet,
+    spells = { ["Flame Lick"] = { gem = 2, ready = true, range = 200 } } })
+  engine.tick(e, w, s, io)
+  eq(e.hunt and e.hunt.id, 20, "chose it")
+  engine.tick(e, w, s, io)
+  check(io.has("/nav id 20 distance=10"), "walks there")
+  check(not io.has("/target id 20"), "not targeted yet")
+  -- 130: target it, then send the pet, and walk on.
+  mob.distance = 130
+  io.clear()
+  engine.tick(e, w, s, io)
+  check(io.has("/target id 20"), "targets it from 135")
+  w.target, w.target_id = mob, 20
+  engine.tick(e, w, s, io)
+  check(io.has("/pet attack"), "the pet is sent")
+  check(not io.has("/nav stop"), "walks on")
+  -- 70 without sight: walk on.
+  mob.distance, mob.los = 70, false
+  engine.tick(e, w, s, io)
+  eq(e.engage_id, 0, "no stop without sight")
+  -- In sight: stop and fight from there.
+  mob.los = true
+  engine.tick(e, w, s, io)
+  check(io.has("/nav stop"), "stops")
+  eq(e.engage_id, 20, "engages it")
+  io.clear()
+  w.now = w.now + 100
+  engine.tick(e, w, s, io)
+  eq(e.fight_id, 20, "fighting it")
+  check(not io.has("/stick id 20"), "no stick")
+  check(not io.has("/nav id 20 distance=10"), "stays where it stopped")
+  check(io.has("/cast 2"), "the rows fire")
+end)
+
+case("engine: pet hunt walks up during a fight that starts far off, and waits with no pet", function()
+  local s, e, io = setup({ mode = "hunter", hunter = { pet_hunt = true },
+    spells = { { name = "Flame Lick", target = "enemy" } } })
+  local pet = fake.spawn({ id = 50, npc = false })
+  local mob = fake.spawn({ id = 20, name = "a bat", distance = 120 })
+  local spells = { ["Flame Lick"] = { gem = 2, ready = true, range = 200 } }
+  local w = fake.world({ haters = { mob }, target = mob, pet = pet, spells = spells })
+  engine.tick(e, w, s, io)
+  check(io.has("/nav id 20 distance=10"), "walks up")
+  check(not io.has("/stick id 20"), "no stick")
+  check(not io.has("/cast 2"), "no cast while walking")
+  check(io.has("/pet attack"), "the pet is sent")
+  mob.distance = 74
+  io.clear()
+  engine.tick(e, w, s, io)
+  check(io.has("/nav stop"), "stops at 75")
+  check(io.has("/cast 2"), "and casts")
+  -- A little further off is not a reason to walk again.
+  mob.distance = 90
+  io.clear()
+  w.now = w.now + 5000
+  engine.tick(e, w, s, io)
+  check(not io.has("/nav id 20 distance=10"), "stays within the margin")
+
+  -- No pet: stand and wait.
+  local s2, e2, io2 = setup({ mode = "hunter", hunter = { pet_hunt = true } })
+  local mob2 = fake.spawn({ id = 21, distance = 200 })
+  local w2 = fake.world({ hunt = { mob2 }, spawns = { mob2 }, paths = { [21] = 220 } })
+  engine.tick(e2, w2, s2, io2)
+  eq(e2.hunt, nil, "no hunt")
+  eq(e2.status, "Pet hunt: waiting for your pet", "says why")
+
+  -- With the general pet setting off, pet hunt still sends it, once per mob.
+  local s4, e4, io4 = setup({ mode = "hunter", hunter = { pet_hunt = true }, general = { pet_attack = false } })
+  local mob4 = fake.spawn({ id = 23, distance = 120 })
+  local w4 = fake.world({ haters = { mob4 }, target = mob4, pet = fake.spawn({ id = 51, npc = false }) })
+  engine.tick(e4, w4, s4, io4)
+  w4.now = w4.now + 5000
+  engine.tick(e4, w4, s4, io4)
+  local orders = 0
+  for _, l in ipairs(io4.lines) do if l == "/pet attack" then orders = orders + 1 end end
+  eq(orders, 1, "sent once, with the general pet setting off")
+
+  -- Out of sight inside the stop distance: it walks on.
+  local s5, e5, io5 = setup({ mode = "hunter", hunter = { pet_hunt = true } })
+  local mob5 = fake.spawn({ id = 24, distance = 40, los = false })
+  engine.tick(e5, fake.world({ haters = { mob5 }, target = mob5, pet = fake.spawn({ id = 52, npc = false }) }), s5, io5)
+  check(io5.has("/nav id 24 distance=10"), "walks on without sight")
+
+  -- Camp keeps its own pull: pet hunt does not apply there.
+  local s3, e3, io3 = setup({ mode = "hunter", hunter = { pet_hunt = true, style = "camp" } })
+  local mob3 = fake.spawn({ id = 22, distance = 10 })
+  engine.tick(e3, fake.world({ haters = { mob3 }, target = mob3 }), s3, io3)
+  check(io3.has("/stick id 22"), "camp sticks as before")
+end)
+
 case("engine: hunter roaming looks past the search radius when nothing is near", function()
   local s, e, io = setup({ mode = "hunter" })
   local far = fake.spawn({ id = 50, name = "a far wolf", x = 3000, y = 0, distance = 3000 })
@@ -468,4 +563,48 @@ case("engine: an NPC's pet on you is fought, even at zero percent", function()
   local pet = fake.spawn({ id = 30, name = "a gnoll's warder", npc = false, hp = 0 })
   engine.tick(e, fake.world({ haters = { pet } }), s, io)
   check(io.has("/target id 30"), "targets the pet on us")
+end)
+
+case("engine: pet hunt sends the pet again at the stop, and gives up on a mob that never comes to a fight", function()
+  local s, e, io = setup({ mode = "hunter", hunter = { pet_hunt = true, give_up = 30 } })
+  local pet = fake.spawn({ id = 50, npc = false })
+  local mob = fake.spawn({ id = 20, name = "a bat", distance = 130 })
+  local w = fake.world({ hunt = { mob }, spawns = { mob }, paths = { [20] = 150 }, pet = pet })
+  engine.tick(e, w, s, io)
+  w.target, w.target_id = mob, 20
+  engine.tick(e, w, s, io)
+  local function orders()
+    local n = 0
+    for _, l in ipairs(io.lines) do if l == "/pet attack" then n = n + 1 end end
+    return n
+  end
+  eq(orders(), 1, "sent from 135")
+  mob.distance = 70
+  engine.tick(e, w, s, io)
+  eq(e.engage_id, 20, "stopped at it")
+  w.now = w.now + 100
+  engine.tick(e, w, s, io)
+  eq(orders(), 2, "sent once more at the stop, the pet near now")
+  w.now = w.now + 5000
+  engine.tick(e, w, s, io)
+  eq(orders(), 2, "and no more")
+  -- The mob never comes on me: given up after give_up seconds.
+  w.now = w.now + 30 * 1000
+  engine.tick(e, w, s, io)
+  eq(e.engage_id, 0, "given up")
+  check(e.skip[20] ~= nil, "left for a while")
+end)
+
+case("engine: pet hunt stops the walk-up when the mob dies on the way", function()
+  local s, e, io = setup({ mode = "hunter", hunter = { pet_hunt = true } })
+  local mob = fake.spawn({ id = 20, name = "a bat", distance = 120 })
+  local w = fake.world({ haters = { mob }, target = mob, pet = fake.spawn({ id = 50, npc = false }) })
+  engine.tick(e, w, s, io)
+  check(io.has("/nav id 20 distance=10"), "walks up")
+  io.clear()
+  mob.dead = true
+  w.haters = {}
+  engine.tick(e, w, s, io)
+  check(io.has("/nav stop"), "the walk stops")
+  eq(e.nav, nil, "no walk left")
 end)

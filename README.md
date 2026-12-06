@@ -11,6 +11,15 @@ behind its gear button. It fights for you in one of three modes:
 | **Hunter** | Press Start. | Everything Full does. When nothing is on you, it rests, finds a mob and walks to it over the navigation mesh, until you pause it. It can roam the zone (nearby mobs first, then anywhere it can walk to) or pull mobs back to a camp. |
 | **Assist** | Group up, or pick who to assist. | Everything Full does, but it only fights what your assist is fighting, once that mob's health is low enough. Between fights it follows the assist. |
 
+**Pet hunt** lets your pet do the fighting while Hunter roams (camp keeps its own pull). Turn on
+**Let my pet do the fighting** on the Hunter page. Hunter walks toward the mob, targets it and sends the pet once it is
+within 135, and stops at 75 once it can see the mob; without sight it walks on. It does not stick to the mob, and it
+casts only once it has stopped. If a fight starts while you are still further off, it walks on to 75 first. With no
+pet it stands and waits. If the mob does not come to a fight within the give-up time after it stopped, Hunter
+leaves it for a while. Both distances can be changed: the pet is sent from at most 140 (the server takes the order
+only when the pet is near the mob), and the stop is never further off than that. On Project Triune the plain
+`/pet attack` is not taken, so pet hunt cannot send the pet there.
+
 ## The windows
 
 The compact window opens when the script starts. It has the mode (and Manual's Full or Partial), a Start / Pause

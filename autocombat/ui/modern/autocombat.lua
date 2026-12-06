@@ -26,6 +26,7 @@ local live = { P = nil, st = {} }
 local S = nil                    -- its settings, read again when they change (rev)
 local rev = -1
 local cat = nil                  -- the conditions' catalog
+local PET_MIN, PET_REACH = 10, 140 -- pet hunt's distances, as lib/settings.lua (M.PET_MIN, M.PET_REACH) repairs them
 local sel = { spells = nil, abilities = nil, items = nil } -- the selected row of each page
 local imported = {}               -- the last import's count, by page
 local whitelist_text = ""            -- the unsubmitted manual NPC name
@@ -953,6 +954,24 @@ local function hunterPage(s)
     if r then set("targeting.radius", r) end
     ui.SameLine()
     ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, "nearer mobs first; with none there, anywhere in the zone")
+  end
+  if h.style ~= "camp" then
+    section("Pet hunt", s)
+    field("Let my pet do the fighting", s)
+    local ph = check("##acpethunt", h.pet_hunt or false)
+    if ph ~= nil then set("hunter.pet_hunt", ph) end
+    if h.pet_hunt then
+      field("Send the pet from", s)
+      local ps = number("##acpetsend", h.pet_send, 80 * s, PET_MIN, PET_REACH)
+      if ps then set("hunter.pet_send", ps) end
+      ui.SameLine()
+      ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, "at most " .. PET_REACH .. ": the server wants the pet near")
+      field("Stop at, once in sight", s)
+      local pst = number("##acpetstop", h.pet_stop, 80 * s, PET_MIN, h.pet_send)
+      if pst then set("hunter.pet_stop", pst) end
+      note("It walks toward the mob, sends the pet from the first distance, and stops at the second once it can " ..
+        "see the mob. Without sight it walks on. It does not stick to the mob. With no pet it waits.")
+    end
   end
   section("Limits", s)
   field("Height range", s)
