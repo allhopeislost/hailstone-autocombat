@@ -154,6 +154,21 @@ click spell's window.
 The Items page needs a Hailstone client whose `hailstone.item` gives the click's recast (`click_ready_in`); with an
 older one a row does not know its item's recast and only the 3-second gap holds it back.
 
+## Copy settings from another character
+
+**Copy from another character** on the General page takes parts of another character's settings into the one you are
+playing, for example to set up a second character for the same grind spot. Pick the character from the list (every
+other character that has saved Auto Combat settings, on any server, with the server after the name; **Refresh**
+reads it again), tick the parts and click **Copy from …** (the button carries the name):
+
+- **Targeting**, **Hunter** (with its camp), **Assist**, **Rest** and **General**: ticked at first.
+- **Spells, abilities and items**: not ticked at first. These rows belong to a class, so tick it only when copying
+  from a character of the same class; it replaces all three lists.
+
+The ticked parts replace this character's; everything else, the mode and the style among it, stays. The other
+character's settings are only read, never changed. The copy is saved as any other change is, and the window, the
+chat and the Log page say what was copied.
+
 ## Installing
 
 1. On Hailstone's login screen, click **Add-ons**, paste `https://github.com/projecthailstone/hailstone-autocombat`
@@ -168,7 +183,8 @@ older one a row does not know its item's recast and only the 3-second gap holds 
 You need a Hailstone client that has `/stick`, `Me.AbilityReady` and `hailstone.use_ability`. Hunter mode also
 needs the zone's navigation mesh, which Hailstone builds by itself.
 
-Settings are kept per server and character in `scripts/config/autocombat/`.
+Settings are kept per server and character in `scripts/config/autocombat/`. The General page can copy parts of
+another character's, on any server (see [Copy settings from another character](#copy-settings-from-another-character)).
 
 ## Commands
 
@@ -239,8 +255,8 @@ MIT (see `LICENSE`).
 
 ## Development
 
-The pure parts (settings, conditions, row choice, targeting and the mode logic), and the world snapshot with mock
-client APIs, are tested with plain Lua 5.5 (5.4 works too):
+The pure parts (settings, conditions, row choice, targeting, the mode logic and the copy from another character's
+settings), and the world snapshot with mock client APIs, are tested with plain Lua 5.5 (5.4 works too):
 
 ```sh
 lua5.5 tests/run.lua

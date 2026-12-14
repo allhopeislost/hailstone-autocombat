@@ -20,8 +20,9 @@
 --
 -- /autocombat [show | settings | on | off | toggle | burn [on|off] | force | ignore |
 --             mode manual|hunter|assist | style full|partial | camp | status]
--- Settings are kept per server and character in scripts/config/autocombat/. A server may turn modes off in its
--- hailstone.cfg: [autocombat] manual = off, hunter = off, assist = off.
+-- Settings are kept per server and character in scripts/config/autocombat/; the General page copies chosen parts of
+-- another character's, on this server or another. A server may turn modes off in its hailstone.cfg:
+-- [autocombat] manual = off, hunter = off, assist = off.
 local mq = require('mq')
 local hs = require('hailstone')
 local catalog = require('lib.catalog')
@@ -31,9 +32,14 @@ local world_mod = require('lib.world')
 local rules = require('lib.rules')
 local mobcon = require('lib.mobcon')
 local whitelist = require('lib.whitelist')
+local profiles = require('lib.profiles')
+local has_lfs, lfs = pcall(require, 'lfs')
 
 local NAME = "autocombat"
 local TICK_MS = 100
+local SETTINGS_DIR = "autocombat"   -- the settings files' folder, in the script's config folder
+local MAX_DIR_ENTRIES = 10000       -- the most names read from that folder
+local MAX_SETTINGS_BYTES = 1048576  -- another character's settings file is read only up to this size
 
 local S = settings_mod.defaults()   -- the settings in use
 local rev = 1                       -- bumped on every change, so the window knows to read them again
@@ -54,11 +60,16 @@ local function say(text) hs.chat('[Auto Combat] ' .. text, 15) end
 
 local function clean(s) return (tostring(s or ""):gsub("[^%w_%-]", "_")) end
 
+-- A character's settings file on a server (both names as the game gives them).
+local function profile_path(server, char)
+  return SETTINGS_DIR .. "/" .. clean(server) .. "_" .. clean(char) .. ".lua"
+end
+
 local function settings_path()
   local server = mq.TLO.EverQuest.Server() or ""
   local char = mq.TLO.Me.Name() or ""
   if server == "" or char == "" then return nil end
-  return "autocombat/" .. clean(server) .. "_" .. clean(char) .. ".lua"
+  return profile_path(server, char)
 end
 
 local function load_settings()
@@ -261,6 +272,91 @@ local function spell_names(refresh)
   return out
 end
 
+-- Hunter's next look starts afresh after the targeting changed: a walk to a mob not yet pulled is dropped, so a mob
+-- that is now first in line (a whitelisted one) is chosen.
+local function look_again()
+  if E.hunt and not E.hunt.pulled then
+    E.hunt = nil
+    if E.nav == "mob" then act.cmd('/nav stop') E.nav = nil end
+  end
+  E.consider, E.last_look = nil, -1e9
+end
+
+-- ---------------------------------------------------------------- copying from another character
+
+-- A file, and not so big that reading it would stall the game (a settings file is a few kilobytes).
+local function is_file(path)
+  local ok, mode = pcall(lfs.attributes, path, "mode")
+  if not ok or mode ~= "file" then return false end
+  local sized, size = pcall(lfs.attributes, path, "size")
+  return sized and type(size) == "number" and size <= MAX_SETTINGS_BYTES
+end
+
+-- The names in the settings folder, or nil and why not (lfs.dir raises when it cannot open the folder).
+local function settings_files()
+  if not has_lfs or type(lfs) ~= "table" then return nil, "This client cannot list the settings folder." end
+  local files = {}
+  local ok = pcall(function()
+    for entry in lfs.dir(SETTINGS_DIR) do
+      if #files >= MAX_DIR_ENTRIES then break end
+      if entry ~= "." and entry ~= ".." then files[#files + 1] = entry end
+    end
+  end)
+  if ok then return files end
+  local known, mode = pcall(lfs.attributes, SETTINGS_DIR, "mode")
+  if known and mode == "directory" then return nil, "The settings folder cannot be read." end
+  return nil, "No character has saved settings yet."
+end
+
+-- The other characters with settings, on any server (lib/profiles.lua: { file, name, server, label }), and why there
+-- are none when there are none.
+local function other_characters()
+  local server, me = mq.TLO.EverQuest.Server() or "", mq.TLO.Me.Name() or ""
+  if server == "" or me == "" then return {}, "Enter the game first." end
+  local files, why = settings_files()
+  if not files then return {}, why end
+  local mine = profile_path(server, me):sub(#SETTINGS_DIR + 2)
+  local out = {}
+  for _, c in ipairs(profiles.characters(files, mine)) do
+    if is_file(SETTINGS_DIR .. "/" .. c.file) then out[#out + 1] = c end
+  end
+  if #out == 0 then return out, "No other character has saved settings yet." end
+  return out, ""
+end
+
+-- Another character's settings (their file in the settings folder, from the list), repaired, or nil. Their file is
+-- only read; the client's loadfile keeps it to the script's config folder and runs it as data, in an empty
+-- environment.
+local function read_profile(file)
+  local path = SETTINGS_DIR .. "/" .. file
+  local ok, chunk = pcall(loadfile, path)
+  if not ok or type(chunk) ~= "function" then return nil end
+  local ran, t = pcall(chunk)
+  if not ran or type(t) ~= "table" then return nil end
+  return settings_mod.repair(t)
+end
+
+-- Copies the chosen parts (lib/profiles.lua's PARTS keys) of another character's settings (`file`, as listed) into this
+-- character's, saved as any change is. Returns whether it copied, and what to tell the player.
+local function copy_from(file, chosen)
+  load_settings()
+  if not loaded_for then return false, "Enter the game first." end
+  local who = profiles.entry(other_characters(), file)
+  if not who then return false, "That character has no saved settings." end
+  local name = who.label
+  local theirs = read_profile(who.file)
+  if not theirs then return false, name .. "'s settings could not be read." end
+  local copied = profiles.copy(S, theirs, chosen)
+  if #copied == 0 then return false, "Nothing chosen to copy." end
+  S = settings_mod.repair(S)
+  changed()
+  look_again()
+  local text = table.concat(copied, ", ") .. " from " .. name .. "'s settings"
+  engine.note(E, "Copied " .. text)
+  say("copied " .. text .. ".")
+  return true, "Copied " .. text .. "."
+end
+
 -- ---------------------------------------------------------------- the window's functions
 
 hs.ui_function("state", function()
@@ -350,15 +446,22 @@ hs.ui_function("whitelist", function(action, name)
   end
   if modified then
     -- A new priority target should be considered on the next Hunter look.
-    if E.hunt and not E.hunt.pulled then
-      E.hunt = nil
-      if E.nav == "mob" then act.cmd('/nav stop') E.nav = nil end
-    end
-    E.consider, E.last_look = nil, -1e9
+    look_again()
     S = settings_mod.repair(S)
     changed()
   end
   return modified
+end)
+-- Copying from another character (the General page): the other characters with settings (any server), why there
+-- are none, and the parts that can be copied; then the copy, as { ok, message } (a window function hands back one
+-- value).
+hs.ui_function("characters", function()
+  local names, reason = other_characters()
+  return { names = names, reason = reason, parts = profiles.PARTS }
+end)
+hs.ui_function("copy_from", function(file, chosen)
+  local ok, message = copy_from(file, chosen)
+  return { ok = ok, message = message }
 end)
 hs.ui_function("set_ignore", function(list)
   S.targeting.ignore = list or {}
