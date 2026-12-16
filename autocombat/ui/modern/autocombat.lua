@@ -1,5 +1,5 @@
 -- Auto Combat's windows for the Modern pack. The script (../../init.lua) keeps the settings and runs the fight; these
--- show its state and edit the settings through the script's functions (eq.Plugin("autocombat"): state, settings,
+-- show its state and edit the settings through the script's functions (hs.Plugin("autocombat"): state, settings,
 -- set, set_rows, set_ignore, whitelist, command, catalog, row_for_spell, clickies, row_for_item).
 --   The compact window (opens with the script; /autocombat, or the EQ menu's Plugins > Auto Combat): the mode (Manual,
 --           Hunter, Assist; one the server turned off is greyed) and Manual's style (Full, Partial), Start / Pause,
@@ -9,8 +9,8 @@
 --           menu); the first row that is ready and whose conditions hold fires. Each tile says why it is not firing
 --           while Auto Combat runs. The selected row at the right: its spell or ability as the books show it (icon,
 --           cost, cast, recast, range or reuse; Info opens the spell display), then on whom, when, a recast and the
---           conditions. "+ Add" and "Change" pick from the spell book or the Ability Book (eq.SpellBook,
---           eq.AbilityBook) as icon tiles, with a search and filters.
+--           conditions. "+ Add" and "Change" pick from the spell book or the Ability Book (hs.SpellBook,
+--           hs.AbilityBook) as icon tiles, with a search and filters.
 --     Items: the same for the items carried with a click effect (worn or in a bag), picked from the ones the script
 --           finds (clickies); a tile shows the item's icon, the card its click spell, cast, recast and when it is ready.
 --     Targeting (including Mob Con and zone whitelist), Hunter, Assist, Rest, General; Log: last actions.
@@ -135,7 +135,7 @@ local function copy(t)
 end
 
 -- ---------------------------------------------------------------- the books: what can be put on a row
--- The Spell Book's and the Ability Book's own lists (eq.SpellBook, eq.AbilityBook), read again every two seconds:
+-- The Spell Book's and the Ability Book's own lists (hs.SpellBook, hs.AbilityBook), read again every two seconds:
 -- the picker shows them, and a row shows its spell's or ability's icon and numbers from them.
 local KINDS = { aa = "Alternate ability", disc = "Combat ability", skill = "Skill" }
 local KIND_SHORT = { aa = "AA", disc = "Combat", skill = "Skill" }
@@ -168,7 +168,7 @@ local function readBooks(force)
   if not force and ui.GetTime() - book.read < 2 then return end
   book.read = ui.GetTime()
   book.spells, book.byName = {}, {}
-  for _, e in ipairs(eq.SpellBook() or {}) do
+  for _, e in ipairs(hs.SpellBook() or {}) do
     book.spells[#book.spells + 1] = e
     book.byName[lower(e.name)] = e
   end
@@ -177,7 +177,7 @@ local function readBooks(force)
     return a.name < b.name
   end)
   book.abilities, book.byKey = {}, {}
-  for _, a in ipairs(eq.AbilityBook() or {}) do
+  for _, a in ipairs(hs.AbilityBook() or {}) do
     if not a.passive then
       book.abilities[#book.abilities + 1] = a
       book.byKey[a.kind .. ":" .. lower(a.name)] = a
@@ -223,7 +223,7 @@ end
 local function icon(e, name, x, y, size, s, ring, alpha)
   alpha = alpha or 1
   local tex, u0, v0, u1, v1
-  if e and e.icon and e.icon >= 0 then tex, u0, v0, u1, v1 = (e.item and eq.ItemIcon or eq.SpellIcon)(e.icon) end
+  if e and e.icon and e.icon >= 0 then tex, u0, v0, u1, v1 = (e.item and hs.ItemIcon or hs.SpellIcon)(e.icon) end
   T.Icon(x, y, size, s, tex, u0, v0, u1, v1, ring, { radius = 5, alpha = alpha })
   if not tex then
     local _, th = T.TextSize("Ag", T.font.small)
@@ -671,7 +671,7 @@ local function details(list, rows, x, y, w, h, s)
   if infoId then
     if T.Button("##acinfo", bx1 - 2 * bw - 6 * s, py + 10 * s, bx1 - bw - 6 * s, py + 34 * s, s, "Info",
           { tooltip = list == "items" and "The click spell's display window" or "The spell's display window" }) then
-      eq.ShowSpell(infoId)
+      hs.ShowSpell(infoId)
     end
   end
   local room = bx1 - (infoId and (2 * bw + 6 * s) or bw) - nx - 8 * s
@@ -1422,8 +1422,8 @@ local function settingsBody(x, y, w, h, s)
 end
 
 ui.window("Auto Combat", function()
-  P = eq.Plugin("autocombat")
-  if not P or not eq.InGame() then return end
+  P = hs.Plugin("autocombat")
+  if not P or not hs.InGame() then return end
   st = P.state() or {}
   if not st.open and not st.settings_open then return end
   if st.rev ~= rev or not S then
@@ -1451,7 +1451,7 @@ end)
 -- The extended target window, with Force and Ignore on each mob (the pack's own when this client has no
 -- lib/xtarget.lua, or the script is not running).
 ui.window("Extended Target", function()
-  local p = eq.Plugin("autocombat")
+  local p = hs.Plugin("autocombat")
   if not xtarget or not p then return ui.base_window() end
   P = p
   st = p.state() or {}
