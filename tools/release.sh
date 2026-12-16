@@ -17,7 +17,7 @@ CAPS=read,commands,target,actions,move,packets,ui # README "For server owners"
 RELEASE_REPO=projecthailstone/hailstone-autocombat
 DESCRIPTION="A combat helper: Manual, Hunter and Assist modes with your own spell and ability rows."
 AUTHOR="Project Hailstone"
-MIN_CLIENT=0.2.0-alpha # raise it to the first release with /stick, Me.AbilityReady and hailstone.use_ability
+MIN_CLIENT=0.7.2-beta # the UI files call the client's API as hs, a global since 0.7.2-beta
 
 version=${1:?usage: tools/release.sh <version> [--publish]}
 version=${version#v}
@@ -39,7 +39,7 @@ fi
 
 (cd "$here" && lua5.5 tests/run.lua)
 rm -rf "$out"
-python3 "$client/tools/make_addon.py" --name "$NAME" --kind script --version "$version" --caps "$CAPS" --min-client 0.7.2-beta \
+python3 "$client/tools/make_addon.py" --name "$NAME" --kind script --version "$version" --caps "$CAPS" \
     --dir "$here/autocombat" --author "$AUTHOR" --description "$DESCRIPTION" --min-client "$MIN_CLIENT" \
     --notes "https://github.com/$RELEASE_REPO/releases/tag/$tag" --out "$out"
 "$sign" sign "$key" "$out/hailstone-addon.txt"
