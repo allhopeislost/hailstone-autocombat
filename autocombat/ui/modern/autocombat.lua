@@ -20,8 +20,9 @@ local T = hud.T
 local C = T.color
 local SETTINGS_KEY = "AutoCombatSettingsWnd" -- the settings window
 
-local P                          -- the script's functions (nil while it is not running)
-local st = {}                    -- its state, read each frame
+-- The script's functions (P: fetched once, nil while it is not running) and its state (st: read each frame), in
+-- fields: a fresh table put in a file-level local is made old at once, and only a major collection frees it.
+local live = { P = nil, st = {} }
 local S = nil                    -- its settings, read again when they change (rev)
 local rev = -1
 local cat = nil                  -- the conditions' catalog
@@ -42,7 +43,7 @@ local CONS = { { "grey", "Grey" }, { "green", "Green" }, { "lightblue", "Light b
 -- ---------------------------------------------------------------- helpers
 
 local function set(path, value)
-  if P then P.set(path, value) end
+  if live.P then live.P.set(path, value) end
 end
 
 local function label(list, id)
@@ -190,7 +191,7 @@ local function readBooks(force)
   -- The items carried with a click effect (the script's clickies: it reads the slots and bags), one per name; the
   -- recast still to go shades the icon as an ability's reuse does.
   book.items, book.itemByName = {}, {}
-  for _, it in ipairs((P and P.clickies()) or {}) do
+  for _, it in ipairs((live.P and live.P.clickies()) or {}) do
     local key = lower(it.name)
     if not book.itemByName[key] then
       it.item, it.remaining, it.reuse = true, it.ready_in, it.recast
@@ -295,7 +296,7 @@ end
 -- ---------------------------------------------------------------- the rows
 
 local function push(list, rows)
-  if P then P.set_rows(list, rows) end
+  if live.P then live.P.set_rows(list, rows) end
   S[list] = rows
 end
 
@@ -352,7 +353,7 @@ local function choose(list, rows, e)
     rows[i].name = e.name
     rows[i].kind = rowKind(list, e)
   else
-    local row = (list == "spells" and P.row_for_spell(e.name)) or (list == "items" and P.row_for_item(e.name)) or nil
+    local row = (list == "spells" and live.P.row_for_spell(e.name)) or (list == "items" and live.P.row_for_item(e.name)) or nil
     if not row then
       local mine = list == "abilities" and e.beneficial
       row = { enabled = true, kind = rowKind(list, e), name = e.name,
@@ -437,7 +438,7 @@ local drag = { list = nil, from = nil }
 
 local function rotation(list, rows, w, h, s)
   ui.BeginChild("##aclist" .. list, w, h, false)
-  local status = (st.rows or {})[list] or {}
+  local status = (live.st.rows or {})[list] or {}
   local x0, y0 = ui.GetCursorScreenPos()
   local cw = ui.GetContentRegionAvail()
   local pitch = (TILE_H + 6) * s
@@ -487,7 +488,7 @@ local function rotation(list, rows, w, h, s)
     local nameEnd = swx0 - 8 * s
     if r.burn then
       -- burn-only: a flame, lit while burn mode is on
-      local lit = st.burn and (0.6 + 0.4 * math.sin(ui.GetTime() * 7)) or 0.55
+      local lit = live.st.burn and (0.6 + 0.4 * math.sin(ui.GetTime() * 7)) or 0.55
       flame(swx0 - 14 * s, ty + 17 * s, 13 * s, BURN, lit * dim)
       nameEnd = swx0 - 26 * s
     end
@@ -498,7 +499,7 @@ local function rotation(list, rows, w, h, s)
     local pw = 0
     if not e then
       pw = pill(swx1, ly, WORDS[list].missing, C.danger, s, alpha)
-    elseif st.running and r.enabled then
+    elseif live.st.running and r.enabled then
       local why = status[i]
       if why == "" then pw = pill(swx1, ly, "ready", C.good, s, alpha)
       elseif why then pw = pill(swx1, ly, T.Fit(why, 120 * s, T.font.tiny), C.muted, s, alpha) end
@@ -776,7 +777,7 @@ local function rowsPage(list, s, h)
         tooltip = spells and ("Adds a row for each memorized spell, in gem order: harmful ones on the fight target in"
           .. " combat, buffs on you when you lack them, heals on you under 60% health. Change them to suit.")
           or "Adds the Ability Book's autoskill list here, with its conditions" }) then
-    imported[list] = P and P.command(spells and "import_spellbar" or "import_autoskill")
+    imported[list] = live.P and live.P.command(spells and "import_spellbar" or "import_autoskill")
   end
   bx = bx + 136 * s
   local _, th = T.TextSize("Ag", T.font.small)
@@ -811,7 +812,7 @@ end
 local mobConPage  -- defined below; Targeting incorporates this section
 local function whitelistEditor(s)
   section("Mob whitelist (current zone)", s, true)
-  local zone = st.zone or ""
+  local zone = live.st.zone or ""
   if zone == "" then
     note("Enter the game to edit the whitelist for the current zone.")
     return
@@ -819,9 +820,9 @@ local function whitelistEditor(s)
   note("Zone: " .. zone .. ". Names here always take priority over the usual Hunter filters. " ..
     "Matches are case-insensitive, per zone; EQ spawn suffixes (three digits) are ignored.")
   ui.Dummy(0, 5 * s)
-  local current = st.target_name
+  local current = live.st.target_name
   if not current or current == "" then ui.BeginDisabled(true) end
-  if ui.Button("Add Current Target##acwhitecurrent") and P then P.whitelist("add_target") end
+  if ui.Button("Add Current Target##acwhitecurrent") and live.P then live.P.whitelist("add_target") end
   if not current or current == "" then ui.EndDisabled() end
   ui.SameLine()
   ui.TextDisabled(current and ("NPC: " .. current) or "Select an NPC first")
@@ -829,8 +830,8 @@ local function whitelistEditor(s)
   local typed, changed = ui.InputTextWithHint("##acwhitename", "Mob name", whitelist_text, 128)
   if changed then whitelist_text = typed end
   ui.SameLine()
-  if ui.Button("Add Name##acwhitemanual") and P then
-    if P.whitelist("add", whitelist_text) then whitelist_text = "" end
+  if ui.Button("Add Name##acwhitemanual") and live.P then
+    if live.P.whitelist("add", whitelist_text) then whitelist_text = "" end
   end
   local list = (S.targeting.whitelist or {})[zone] or {}
   if #list == 0 then
@@ -839,7 +840,7 @@ local function whitelistEditor(s)
     for i, name in ipairs(list) do
       ui.Text(name)
       ui.SameLine()
-      if ui.Button("Remove##acwhiteremove" .. i) and P then P.whitelist("remove", name) end
+      if ui.Button("Remove##acwhiteremove" .. i) and live.P then live.P.whitelist("remove", name) end
     end
   end
 end
@@ -872,13 +873,13 @@ local function targetingPage(s)
   section("Never choose", s)
   note("Names, or parts of names, one per line.")
   local text, changed = ui.InputTextMultiline("##acignore", table.concat(t.ignore, "\n"), 4096, -1, 80 * s)
-  if changed and P then
+  if changed and live.P then
     local list = {}
     for raw in (text .. "\n"):gmatch("([^\n]*)\n") do
       local line = raw:gsub("^%s+", ""):gsub("%s+$", "")
       if line ~= "" then list[#list + 1] = line end
     end
-    P.set_ignore(list)
+    live.P.set_ignore(list)
   end
   ui.Dummy(0, 4 * s)
   note("These choose the mobs Hunter goes after. Mobs already fighting you are fought whatever they are.")
@@ -928,7 +929,7 @@ local function hunterPage(s)
   if style then set("hunter.style", style) end
   if h.style == "camp" then
     ui.SameLine()
-    if ui.Button("Set camp here") then P.command("camp") end
+    if ui.Button("Set camp here") then live.P.command("camp") end
     ui.SameLine()
     if h.camp then ui.TextDisabled(string.format("%s %.0f, %.0f", h.camp.zone or "", h.camp.y or 0, h.camp.x or 0))
     else ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, "no camp yet") end
@@ -1055,10 +1056,10 @@ local function generalPage(s)
 end
 
 local function logPage(s)
-  if #(st.log or {}) == 0 then note("Nothing yet.") return end
-  for i = #st.log, 1, -1 do
-    local c = i == #st.log and C.text or C.muted
-    ui.TextColored(c[1], c[2], c[3], 1, st.log[i])
+  if #(live.st.log or {}) == 0 then note("Nothing yet.") return end
+  for i = #live.st.log, 1, -1 do
+    local c = i == #live.st.log and C.text or C.muted
+    ui.TextColored(c[1], c[2], c[3], 1, live.st.log[i])
   end
 end
 
@@ -1175,11 +1176,11 @@ if not xtOk or type(xtarget) ~= "table" or not xtarget.window then xtarget = nil
 
 -- The mob in a slot (r.n, 0-based) and its marks, from the script's state.
 local function slotMob(r)
-  local x = (st.xtargets or {})[r.n + 1]
+  local x = (live.st.xtargets or {})[r.n + 1]
   if not x or (x.id or 0) == 0 then return nil end
   local ignored = false
-  for _, id in ipairs(st.ignored or {}) do if id == x.id then ignored = true end end
-  return x, st.force_id == x.id, ignored
+  for _, id in ipairs(live.st.ignored or {}) do if id == x.id then ignored = true end end
+  return x, live.st.force_id == x.id, ignored
 end
 
 local XT_ROW = {
@@ -1204,12 +1205,12 @@ local XT_ROW = {
     if markButton("##acig" .. r.n, "ignore", ix, by, size, s, ignored, ignored
           and "Ignored: click to fight it again"
           or "Ignore: Auto Combat leaves it alone while anything else is on the list") then
-      P.command("ignore", x.id)
+      live.P.command("ignore", x.id)
     end
     if markButton("##acfo" .. r.n, "force", fx, by, size, s, forced, forced
           and "Forced: click to let Auto Combat choose again"
           or "Force: Auto Combat fights this one first, until it dies") then
-      P.command("force", x.id)
+      live.P.command("force", x.id)
     end
   end,
 }
@@ -1264,7 +1265,7 @@ local function compactSize(s)
 end
 
 local function compact(x, y, w, h, s)
-  local running = st.running
+  local running = live.st.running
   local pad = 12 * s
   -- title row: a status light, the name; the gear (the close X is the frame's, at the right)
   local t = ui.GetTime()
@@ -1273,18 +1274,18 @@ local function compact(x, y, w, h, s)
   if running then ui.DrawCircleFilled(x + pad + 4 * s, y + 15 * s, 7 * s, light[1], light[2], light[3], glow) end
   ui.DrawCircleFilled(x + pad + 4 * s, y + 15 * s, 4 * s, light[1], light[2], light[3], 1)
   T.Text(x + pad + 14 * s, y + 8 * s, "AUTO COMBAT", C.muted, T.font.small)
-  if st.burn then
+  if live.st.burn then
     local tw = T.TextSize("AUTO COMBAT", T.font.small)
     local bx = x + pad + 24 * s + tw
     local a = 0.55 + 0.45 * math.sin(t * 7)
     flame(bx + 5 * s, y + 15 * s, 12 * s, BURN, a)
     T.Text(bx + 13 * s, y + 8 * s, "BURNING", BURN, T.font.small, nil, a)
   end
-  if gearButton("##acgear", x + w - 44 * s, y + 4 * s, 18 * s, s, st.settings_open) then P.command("settings") end
+  if gearButton("##acgear", x + w - 44 * s, y + 4 * s, 18 * s, s, live.st.settings_open) then live.P.command("settings") end
 
   -- the mode, and Manual's style
   local off = {}
-  for k, v in pairs(st.allowed or {}) do off[k] = v == false end
+  for k, v in pairs(live.st.allowed or {}) do off[k] = v == false end
   local yy = y + 32 * s
   local m = segmented("##acmode", x + pad, yy, x + w - pad, yy + 24 * s, s, MODES, S.mode, off, MODE_TIPS)
   if m then set("mode", m) S.mode = m end
@@ -1323,18 +1324,18 @@ local function compact(x, y, w, h, s)
     ui.DrawTriangleFilled(gx, cy - 6.5 * s, gx, cy + 6.5 * s, gx + iconW, cy, ic[1], ic[2], ic[3], 1)
   end
   T.Text(gx + iconW + 6 * s, cy - th / 2, word, ic, T.font.normal, nil, 1, C.barShadow)
-  if hit then P.command(running and "pause" or "start") end
+  if hit then live.P.command(running and "pause" or "start") end
   if hovered then ui.SetTooltip(running and "Pause (/autocombat off)" or "Start (/autocombat on)") end
   local kx0 = bx0 + bw + 8 * s
-  if burnButton(kx0, by0, kx0 + 76 * s, by0 + bh, s, st.burn) then P.command("burn") end
+  if burnButton(kx0, by0, kx0 + 76 * s, by0 + bh, s, live.st.burn) then live.P.command("burn") end
 
   -- the status and the last thing it did
   local sx = kx0 + 76 * s + 12 * s
   local room = x + w - pad - sx
-  local status = st.status or ""
+  local status = live.st.status or ""
   local sc = running and C.text or C.muted
   local _, h1 = T.TextSize("Ag", T.font.normal)
-  local last = st.last ~= nil and st.last ~= "" and st.last ~= status and st.last or nil
+  local last = live.st.last ~= nil and live.st.last ~= "" and live.st.last ~= status and live.st.last or nil
   local sy = last and (by0 + 2 * s) or (cy - h1 / 2)
   T.Text(sx, sy, T.Fit(status, room, T.font.normal), sc, T.font.normal)
   if last then T.Text(sx, sy + h1 + 3 * s, T.Fit(last, room, T.font.small), C.faint, T.font.small) end
@@ -1387,9 +1388,9 @@ local function sidebar(x, y, w, h, s)
   end
   -- at the foot: the mode and whether it runs
   local mode = label(MODES, S.mode) .. (S.mode == "manual" and (" / " .. label(STYLES, S.style)) or "")
-  local c = st.running and C.good or C.faint
+  local c = live.st.running and C.good or C.faint
   ui.DrawCircleFilled(x + 16 * s, y + h - 18 * s, 3.5 * s, c[1], c[2], c[3], 1)
-  T.Text(x + 26 * s, y + h - 25 * s, T.Fit(mode .. (st.running and " - on" or " - paused"), w - 34 * s, T.font.small),
+  T.Text(x + 26 * s, y + h - 25 * s, T.Fit(mode .. (live.st.running and " - on" or " - paused"), w - 34 * s, T.font.small),
     C.muted, T.font.small)
 end
 
@@ -1422,38 +1423,43 @@ local function settingsBody(x, y, w, h, s)
 end
 
 ui.window("Auto Combat", function()
-  P = hs.Plugin("autocombat")
-  if not P or not hs.InGame() then return end
-  st = P.state() or {}
-  if not st.open and not st.settings_open then return end
-  if st.rev ~= rev or not S then
-    S = P.settings()
-    rev = st.rev
+  live.P = live.P or hs.Plugin("autocombat")
+  if not live.P or not hs.InGame() then return end
+  local st = live.P.state()
+  if not st then live.P = nil end -- the script stopped: ask for it again next time
+  live.st = st or {}
+  if not live.st.open and not live.st.settings_open then return end
+  if live.st.rev ~= rev or not S then
+    S = live.P.settings()
+    rev = live.st.rev
   end
-  cat = cat or P.catalog()
+  cat = cat or live.P.catalog()
   if not S or not cat then return end
   hud.Window(nil, "Auto Combat", {
-    shown = function() return st.open end,
+    shown = function() return live.st.open end,
     size = compactSize,
     place = function(W, H, w, h) return W - w - 40, H * 0.30 end,
-    onClose = function() P.command("close") end,
+    onClose = function() live.P.command("close") end,
   }, compact)
   hud.Dialog(SETTINGS_KEY, "Auto Combat Settings", {
-    shown = st.settings_open == true,
+    shown = live.st.settings_open == true,
     keepTitle = true,
     size = function() return 920, 600 end,
     resizable = { 780, 480 },
     place = K.Centered,
-    onClose = function() P.command("close_settings") end,
+    onClose = function() live.P.command("close_settings") end,
   }, settingsBody)
 end)
 
 -- The extended target window, with Force and Ignore on each mob (the pack's own when this client has no
 -- lib/xtarget.lua, or the script is not running).
 ui.window("Extended Target", function()
-  local p = hs.Plugin("autocombat")
-  if not xtarget or not p then return ui.base_window() end
-  P = p
-  st = p.state() or {}
+  live.P = live.P or hs.Plugin("autocombat")
+  local st = xtarget and live.P and live.P.state()
+  if not st then
+    if xtarget then live.P = nil end -- the script stopped (or is not running): ask for it again next time
+    return ui.base_window()
+  end
+  live.st = st
   xtarget.window({ width = 210 + MARK_W, row = XT_ROW })
 end)
