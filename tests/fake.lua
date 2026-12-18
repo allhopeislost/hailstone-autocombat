@@ -12,6 +12,7 @@ function M.spawn(t)
     owned = t.owned, dead = t.dead == true, faction_con = t.faction_con,
   }
   if t.buffs then
+    s.buffs_known = true
     s.has_buff = function(n) return t.buffs[n] ~= nil end
     s.my_buff = function(n) return t.buffs[n] == "mine" end
   end

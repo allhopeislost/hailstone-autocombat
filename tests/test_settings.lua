@@ -114,6 +114,12 @@ case("settings: a count keeps its radius, clamped; an AE spell imports with the 
   eq(hl.conditions[1].what, "haters", "a hatelist spell counts the extended target")
   local nuke = settings.row_for_spell({ name = "Flame Lick", beneficial = false, target_type = "Single" })
   eq(#nuke.conditions, 0, "a single-target spell gets none")
+  local dot = settings.row_for_spell({ name = "Imprecation", beneficial = false, target_type = "Single", duration = 60 })
+  eq(dot.target, "enemy", "DoT on the fight target")
+  eq(dot.conditions[1].what, "mybuff", "when mine is not on it")
+  eq(dot.conditions[1].op, "lacks", "lacks")
+  eq(dot.conditions[1].value, "Imprecation", "its own name")
+  check(dot.per_target and dot.recast == 60, "else again after its duration, per mob")
 end)
 
 case("settings: Items rows are kept; a starting row for a click item comes from its spell, lacking the spell's buff", function()
