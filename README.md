@@ -124,7 +124,12 @@ detrimental; AAs, combat abilities, skills). A spell added this way starts with 
 
 **Import spell bar** on the Spells page adds a row for each memorized spell, in gem order, as a starting point to
 change: harmful spells on the fight target in combat, buffs on you when you lack them, heals on you under 60% health,
-pet buffs on your pet again once they run out.
+pet buffs on your pet again once they run out. A harmful spell that lasts (a damage over time or a debuff) gets
+"Target lacks <the spell>" (yours, not another player's) and a recast of its duration for each target: when the
+server sends the target's buffs, it goes again as soon as yours is off the mob (resisted or run out), a few seconds
+after the cast at the soonest, and at most three times per mob within the recast (a mob it never stays on); when
+it does not, it waits the recast instead. This holds for any row like that whose condition names its own spell (an
+item: its click spell).
 
 **Import from Autoskill** on the Abilities page copies the Ability Book's autoskill list, with its conditions.
 While Auto Combat runs, autoskill waits; the Ability Book's autoskill button shows "On (held)" during that time.

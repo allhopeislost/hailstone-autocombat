@@ -157,6 +157,7 @@ end
 -- way from its click spell, with kind "item", the item's name and the spell's (`spell`, the buff it gives). A
 -- starting point the player edits:
 --   detrimental                  on the fight target, in combat
+--   detrimental with a duration  the same, again once mine is off the mob (else after its duration, per mob)
 --   beneficial on the pet        on my pet, any time, again once it has run out (the recast)
 --   beneficial with a duration   on me, any time, when I lack it
 --   beneficial, instant          on me, any time, when my health is under 60%
@@ -192,6 +193,12 @@ function M.row_for_spell(info)
         { who = at, what = "near_idle", op = "<=", value = 0, radius = reach } }
     elseif tt == "Hatelist" or tt == "Hatelist2" then
       r.conditions = { { who = "me", what = "haters", op = ">=", value = 3 } }
+    elseif (info.duration or 0) > 0 then
+      -- A damage over time or a debuff: again once mine is off the mob. The per-mob recast of its duration stands in
+      -- when the server does not send the target's buffs (rules.blocker).
+      r.conditions = { { who = "target", what = "mybuff", op = "lacks", value = info.spell or info.name } }
+      r.per_target = true
+      r.recast = info.duration
     end
   end
   return M.row(r)

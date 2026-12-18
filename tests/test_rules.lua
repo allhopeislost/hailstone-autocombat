@@ -63,6 +63,84 @@ case("rules: recast, per target", function()
   check(not any, "dead mobs forgotten")
 end)
 
+case("rules: a DoT goes again once mine is off the mob, or after its recast when the buffs are unknown", function()
+  local r = rows({ settings.row_for_spell({ name = "Imprecation", beneficial = false, target_type = "Single",
+    duration = 60 }) })
+  local spells = { Imprecation = { gem = 1, ready = true, range = 200, cast_time = 2000 } }
+  local buffs = {}
+  local w = fake.world({ target = fake.spawn({ id = 9, buffs = buffs }), spells = spells })
+  w.fighting = true
+  local m = rules.new_memory()
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "not on it yet")
+  rules.fired("spells", 1, r[1], m, w.now, 9)
+  eq(rules.blocker("spells", 1, r[1], w, m), "recast", "the cast and the gap")
+  w.now = w.now + 5000
+  buffs.Imprecation = "mine"
+  eq(rules.blocker("spells", 1, r[1], w, m), "conditions", "it is on")
+  buffs.Imprecation = "other"
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "someone else's does not count")
+  buffs.Imprecation = nil
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "off before its duration: again")
+  -- Buffs unknown: the per-mob recast decides.
+  w.target = fake.spawn({ id = 10 })
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "unknown, never cast on 10")
+  rules.fired("spells", 1, r[1], m, w.now, 10)
+  w.now = w.now + 30000
+  eq(rules.blocker("spells", 1, r[1], w, m), "recast", "unknown: waits its duration")
+  w.now = w.now + 30000
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "unknown: after its duration")
+end)
+
+case("rules: a DoT that never stays on goes at most DOT_TRIES times within its recast", function()
+  local r = rows({ settings.row_for_spell({ name = "Imprecation", beneficial = false, target_type = "Single",
+    duration = 60 }) })
+  local w = fake.world({ target = fake.spawn({ id = 9, buffs = {} }),
+    spells = { Imprecation = { gem = 1, ready = true, range = 200, cast_time = 2000 } } })
+  w.fighting = true
+  local m = rules.new_memory()
+  for n = 1, rules.DOT_TRIES do
+    eq(rules.blocker("spells", 1, r[1], w, m), "", "try " .. n)
+    rules.fired("spells", 1, r[1], m, w.now, 9)
+    w.now = w.now + 6000
+  end
+  eq(rules.blocker("spells", 1, r[1], w, m), "recast", "then the recast")
+  w.now = w.now + 60000
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "once the tries are older than the recast")
+  rules.forget_targets(m, {})
+  check(next(m.casts["spells:1:spell:Imprecation"]) == nil, "dead mobs' tries forgotten")
+end)
+
+case("rules: only the row's own debuff is watched; its other conditions still count", function()
+  -- "lacks" another spell: the recast stays, buffs known or not.
+  local r = rows({ { name = "Envenomed Bolt", target = "enemy", recast = 42, per_target = true,
+    conditions = { { who = "target", what = "mybuff", op = "lacks", value = "Venom of the Snake" } } } })
+  local w = fake.world({ target = fake.spawn({ id = 9, buffs = {} }),
+    spells = { ["Envenomed Bolt"] = { gem = 1, ready = true, range = 200, cast_time = 2000 } } })
+  w.fighting = true
+  local m = rules.new_memory()
+  check(rules.watches_debuff(r[1], w) == nil, "not watched")
+  rules.fired("spells", 1, r[1], m, w.now, 9)
+  w.now = w.now + 10000
+  eq(rules.blocker("spells", 1, r[1], w, m), "recast", "the recast keeps")
+  -- Buffs unknown: the own check is left out, another buff check still fails.
+  local r2 = rows({ { name = "Imprecation", target = "enemy", recast = 60, per_target = true, conditions = {
+    { who = "target", what = "mybuff", op = "lacks", value = "Imprecation" },
+    { who = "target", what = "buff", op = "lacks", value = "Tashania" } } } })
+  local w2 = fake.world({ target = fake.spawn({ id = 10 }),
+    spells = { Imprecation = { gem = 1, ready = true, range = 200 } } })
+  w2.fighting = true
+  eq(rules.blocker("spells", 1, r2[1], w2, rules.new_memory()), "conditions", "the other check is unknown: no")
+  table.remove(r2[1].conditions, 2)
+  eq(rules.blocker("spells", 1, r2[1], w2, rules.new_memory()), "", "the own check alone: the recast decides")
+  -- An item: its click spell is the one watched.
+  local ri = settings.repair({ items = { { kind = "item", name = "Wand of Venom", target = "enemy", recast = 30,
+    per_target = true, conditions = { { who = "target", what = "mybuff", op = "lacks", value = "Poison Bolt" } } } } }).items
+  local wi = fake.world({ target = fake.spawn({ id = 9, buffs = {} }), items = { ["Wand of Venom"] = { spell = "Poison Bolt" } } })
+  check(rules.watches_debuff(ri[1], wi) ~= nil, "the item's click spell")
+  check(rules.watches_debuff(ri[1], fake.world({ items = { ["Wand of Venom"] = { spell = "Other" } } })) == nil,
+    "another click spell: not watched")
+end)
+
 case("rules: a row for someone missing does not fire; disabled rows never", function()
   local r = rows({ { name = "Pet Heal", target = "pet", phase = "always" }, { name = "Off", enabled = false, phase = "always", target = "self" } })
   local w = fake.world({ spells = { ["Pet Heal"] = { gem = 1, ready = true }, Off = { gem = 2, ready = true } } })

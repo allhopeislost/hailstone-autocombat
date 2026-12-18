@@ -43,6 +43,43 @@ function M.recast_passed(row, memory, k, now, target_id)
   return not last or now - last >= row.recast * 1000
 end
 
+-- A damage over time or a debuff: a row on the fight target with a per-mob recast and "Target lacks <my buff>" naming
+-- the row's own spell (an item's: its click spell). When the server sends the target's buffs, that check decides: the
+-- spell goes again as soon as mine is off (resisted, run out), DOT_GAP seconds after its cast at the soonest, and at
+-- most DOT_TRIES times within one recast on the same mob (a mob that never keeps it: immune, a stronger one of
+-- another's, a buff named otherwise). When it does not, the recast decides and that one check is left out (it cannot
+-- be known); the row's other conditions still count.
+M.DOT_GAP = 3
+M.DOT_TRIES = 3
+
+-- The row's watched condition, or nil.
+function M.watches_debuff(row, world)
+  if row.target ~= "enemy" or not row.per_target or (row.recast or 0) <= 0 then return nil end
+  local own
+  if row.kind == "spell" then own = row.name
+  elseif row.kind == "item" then
+    local it = world.item(row.name)
+    own = it and it.spell
+  end
+  if not own or own == "" then return nil end
+  for _, c in ipairs(row.conditions or {}) do
+    if c.who == "target" and c.what == "mybuff" and c.op == "lacks" and tostring(c.value or ""):lower() == own:lower() then
+      return c
+    end
+  end
+  return nil
+end
+
+-- How many times the row went on this mob within its recast.
+local function casts_within(memory, k, id, now, recast)
+  local at = memory.casts and memory.casts[k] and memory.casts[k][id or 0]
+  local n = 0
+  for _, t in ipairs(at or {}) do
+    if now - t < recast * 1000 then n = n + 1 end
+  end
+  return n
+end
+
 -- Why a row cannot fire now ("" when it can), for the window's "why not" column and the tests.
 function M.blocker(list, i, row, world, memory)
   if not row.enabled then return "off" end
@@ -63,8 +100,21 @@ function M.blocker(list, i, row, world, memory)
   end
   local k = key(list, i, row)
   if row.kind == "item" and memory.last[k] and world.now - memory.last[k] < M.ITEM_GAP * 1000 then return "just used" end
-  if not M.recast_passed(row, memory, k, world.now, to.id) then return "recast" end
-  if not conditions.all(row.conditions, world) then return "conditions" end
+  local watched = M.watches_debuff(row, world)
+  local skip -- the watched check, left out when the target's buffs are unknown
+  if watched and to.buffs_known then
+    -- The target's buffs are known: the check decides, after the cast and a short gap for the buff list to arrive.
+    local last = memory.per_target[k] and memory.per_target[k][to.id or 0]
+    local s = (row.kind == "spell" and world.spell(row.name)) or (row.kind == "item" and world.item(row.name)) or {}
+    if last and world.now - last < (s.cast_time or 0) + M.DOT_GAP * 1000 then return "recast" end
+    if casts_within(memory, k, to.id, world.now, row.recast) >= M.DOT_TRIES then return "recast" end
+  else
+    if not M.recast_passed(row, memory, k, world.now, to.id) then return "recast" end
+    skip = watched
+  end
+  for _, c in ipairs(row.conditions or {}) do
+    if c ~= skip and not conditions.holds(c, world) then return "conditions" end
+  end
   return ""
 end
 
@@ -117,15 +167,28 @@ function M.fired(list, i, row, memory, now, target_id)
   memory.last[k] = now
   memory.per_target[k] = memory.per_target[k] or {}
   memory.per_target[k][target_id or 0] = now
+  if row.per_target and (row.recast or 0) > 0 then
+    -- the casts on this mob within the recast (rules.blocker's DOT_TRIES)
+    memory.casts = memory.casts or {}
+    memory.casts[k] = memory.casts[k] or {}
+    local kept = {}
+    for _, t in ipairs(memory.casts[k][target_id or 0] or {}) do
+      if now - t < row.recast * 1000 then kept[#kept + 1] = t end
+    end
+    kept[#kept + 1] = now
+    memory.casts[k][target_id or 0] = kept
+  end
 end
 
-function M.new_memory() return { last = {}, per_target = {}, tried = {} } end
+function M.new_memory() return { last = {}, per_target = {}, tried = {}, casts = {} } end
 
 -- A new fight forgets the per-target recasts of mobs that are gone (kept small).
 function M.forget_targets(memory, alive)
-  for _, by in pairs(memory.per_target) do
-    for id in pairs(by) do
-      if id ~= 0 and not alive[id] then by[id] = nil end
+  for _, store in ipairs({ memory.per_target, memory.casts or {} }) do
+    for _, by in pairs(store) do
+      for id in pairs(by) do
+        if id ~= 0 and not alive[id] then by[id] = nil end
+      end
     end
   end
 end
