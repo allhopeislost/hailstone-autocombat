@@ -34,6 +34,7 @@ local PET_DRIFT_ROUNDS = 3    -- ... and at most this many times per pet and tar
 -- How near the pet must be to the mob for its attack order: stock EQEmu takes it up to 150 (Pets:AttackCommandRange),
 -- NMS up to 200; a little less here, since the pet's place as the client knows it lags behind the server's.
 local PET_REACH = 140
+local PET_STOP_SLACK = 20     -- pet hunt: a stopped player walks up again only this far past pet_stop
 
 function M.new()
   return {
@@ -41,11 +42,13 @@ function M.new()
     status = "Paused",
     fight_id = 0,        -- the mob being fought
     engage_id = 0,       -- hunter: the mob walked to (fought once in reach, before it is on me)
+    engage_since = nil,  -- pet hunt: when it stopped for engage_id (given up if the mob is not on me by give_up)
     hunt = nil,          -- hunter: { id, since, pulled }
     consider = nil,      -- hunter: { id, zone, sent } silent packet pending for a candidate
     skip = {},           -- hunter: id -> until (ms)
     stick_id = 0,        -- the spawn /stick was given
     nav = nil,           -- what /nav was sent to ("camp", "mob", "assist")
+    nav_mob = nil,       -- the mob a "mob" walk goes to
     sat = false,         -- Auto Combat sat the player down
     pet_sent = {},       -- fight target id -> { pet_id, zone, at, far, tries, rounds, confirmed, off_since,
                          -- warned, gave_up, gave_up_noted, drift_noted }: the pet order on the current target only
@@ -93,7 +96,7 @@ function M.pause(e, io, why)
   end
   e.attack_on, e.pet_out = false, false
   e.pet_sent = {}
-  e.fight_id, e.engage_id, e.hunt, e.look_why = 0, 0, nil, nil
+  e.fight_id, e.engage_id, e.engage_since, e.hunt, e.look_why = 0, 0, nil, nil, nil
   e.consider = nil
   e.status = "Paused"
   note(e, why or "Paused", io)
@@ -263,7 +266,7 @@ end
 -- The mob to fight now, or nil. Full and Hunter fight only what is on the extended target list (the mobs on me) and
 -- the one Hunter chose to go after; never a target that is merely selected with auto attack on (an animated corpse,
 -- someone's pet), and never someone's pet (lib/world.lua's owned).
-local function fight_target(e, world, s)
+local function fight_target(e, world, s, io)
   -- The forced mob first, in every mode, while it lives.
   if e.force_id ~= 0 then
     local f = world.spawn(e.force_id)
@@ -300,6 +303,13 @@ local function fight_target(e, world, s)
   if h then return h end
   if e.engage_id ~= 0 and not ignored[e.engage_id] then
     local g = world.spawn(e.engage_id)
+    -- Pet hunt: stopped at it, but neither the pet nor the player got it on me in time (the order dropped, no pet).
+    if alive(g) and e.engage_since and not haters[g.id] and world.now - e.engage_since > s.hunter.give_up * 1000 then
+      e.skip[g.id] = world.now + SKIP_MS
+      note(e, "Gave up on " .. (g.name or "?") .. ": it did not come to a fight", io)
+      e.engage_id, e.engage_since = 0, nil
+      return nil
+    end
     if alive(g) and not g.owned then return g end
     e.engage_id = 0
   end
@@ -368,9 +378,9 @@ local function pet_record(e, world, io, pet, f, on_it)
   return p
 end
 
-local function send_pet(e, world, s, io, f)
+local function send_pet(e, world, s, io, f, force)
   local pet = world.pet
-  if not (s.general.pet_attack and pet) then return end
+  if not ((s.general.pet_attack or force) and pet) then return end
   if world.me.feigned or f.mezzed then return end
   local far = distance(pet, f) > PET_REACH
   local on_it = pet.target_known and pet.target_id == f.id
@@ -402,6 +412,13 @@ local function send_pet(e, world, s, io, f)
   end
 end
 
+-- Pet hunt: Hunter's roam with the pet doing the fighting. The player walks toward the mob, sends the pet
+-- from pet_send, stops at pet_stop once the mob is in sight, and fights from there (no /stick); with no pet it waits.
+-- Camp has its own pull and does not take part.
+local function pet_hunting(s)
+  return s.mode == "hunter" and s.hunter.pet_hunt == true and s.hunter.style ~= "camp"
+end
+
 local function fight(e, world, s, io, f)
   if f.id ~= e.fight_id then
     e.fight_id = f.id
@@ -409,7 +426,21 @@ local function fight(e, world, s, io, f)
     note(e, "Fighting " .. (f.name or "?"), io)
   end
   e.status = "Fighting " .. (f.name or "?")
-  if e.nav then
+  -- Pet hunt: a fight can start before the player is near (the mob turns on the pet first). Walk on until it is within
+  -- pet_stop and in sight; a stopped player walks again only past pet_stop + PET_STOP_SLACK, so a mob moving about does
+  -- not toggle it.
+  local approach = false
+  if pet_hunting(s) then
+    local limit = e.nav == "mob" and s.hunter.pet_stop or s.hunter.pet_stop + PET_STOP_SLACK
+    approach = (f.distance or 999) > limit or f.los == false
+  end
+  if approach then
+    if e.nav ~= "mob" or e.nav_mob ~= f.id then
+      if e.nav then io.cmd('/nav stop') end
+      io.cmd('/nav id ' .. f.id .. ' distance=10')
+      e.nav, e.nav_mob = "mob", f.id
+    end
+  elseif e.nav then
     io.cmd('/nav stop')
     e.nav = nil
   end
@@ -424,7 +455,8 @@ local function fight(e, world, s, io, f)
     e.sat = false
   end
   local partial = s.mode == "manual" and s.style == "partial"
-  if s.general.stick and not partial then
+  local pet_hunt = pet_hunting(s)
+  if s.general.stick and not partial and not pet_hunt then
     if e.stick_id ~= f.id then
       local words = '/stick id ' .. f.id
       if s.general.stick_distance > 0 then words = words .. ' ' .. s.general.stick_distance end
@@ -440,8 +472,13 @@ local function fight(e, world, s, io, f)
     io.cmd('/attack on')
     e.attack_on = true
   end
-  send_pet(e, world, s, io, f)
+  send_pet(e, world, s, io, f, pet_hunt)
   world.fighting = true
+  if approach then
+    -- Still walking up: the rows wait until it stops (a cast would break off while moving).
+    e.status = "Fighting " .. (f.name or "?") .. " (walking up)"
+    return
+  end
   fire_rows(e, world, s, io)
 end
 
@@ -449,7 +486,13 @@ local function fight_over(e, world, s, io)
   if e.fight_id == 0 then return end
   local f = world.spawn(e.fight_id)
   note(e, (f and f.name or "The mob") .. (alive(f) and " is no longer fought" or " is dead"), io)
+  local fought = e.fight_id
   e.fight_id = 0
+  if e.nav == "mob" and e.nav_mob == fought then
+    -- Pet hunt: still walking up to the mob that is gone now.
+    io.cmd('/nav stop')
+    e.nav = nil
+  end
   if e.stick_id ~= 0 then
     io.cmd('/stick off')
     e.stick_id = 0
@@ -557,6 +600,14 @@ local function hunt(e, world, s, io)
     e.status = "Mob Con: no faction standings selected"
     return
   end
+  local pet_hunt = pet_hunting(s)
+  if pet_hunt and not world.pet then
+    -- Pet hunt without a pet (dead or not summoned yet): stand and wait for it; the walk and the hunt are dropped.
+    if e.nav == "mob" then io.cmd('/nav stop') e.nav = nil end
+    e.hunt = nil
+    e.status = "Pet hunt: waiting for your pet"
+    return
+  end
   if #world.haters >= h.max_haters and h.max_haters > 0 then return end
   -- A camp set in another zone does not count here.
   local camp = h.style == "camp" and h.camp and h.camp.zone == world.zone and { h.camp.x, h.camp.y, h.camp.z } or nil
@@ -583,6 +634,31 @@ local function hunt(e, world, s, io)
       note(e, "Gave up on " .. (m.name or "?"), io)
       e.hunt = nil
       if e.nav then io.cmd('/nav stop') e.nav = nil end
+    elseif pet_hunt then
+      -- Pet hunt: walk on toward it; from pet_send target it and send the pet; stop at pet_stop once it is in sight, and
+      -- fight from there. Without sight it walks on. At the stop the order may go once more (the fight sends it), now
+      -- that the pet has caught up: the first may have been dropped with the pet too far behind.
+      local d = m.distance or 999
+      if d <= h.pet_send then
+        if world.target_id ~= m.id then
+          io.cmd('/target id ' .. m.id)
+        else
+          send_pet(e, world, s, io, m, true)
+        end
+      end
+      if d <= h.pet_stop and m.los ~= false then
+        if e.nav then io.cmd('/nav stop') e.nav = nil end
+        e.engage_id, e.engage_since = m.id, world.now
+        e.pet_sent[m.id] = nil
+        e.hunt = nil
+        return
+      end
+      if e.nav ~= "mob" or e.nav_mob ~= m.id then
+        io.cmd('/nav id ' .. m.id .. ' distance=10')
+        e.nav, e.nav_mob = "mob", m.id
+      end
+      e.status = (e.pet_sent[m.id] and "Pet sent at " or "Going to ") .. (m.name or "?")
+      return
     else
       local reach = pull_range(world, s)
       local pulling = camp and h.pull_name ~= "" and reach > 0
@@ -612,13 +688,13 @@ local function hunt(e, world, s, io)
         return
       end
       if not pulling and (m.distance or 999) <= 30 then
-        e.engage_id = m.id
+        e.engage_id, e.engage_since = m.id, nil
         e.hunt = nil
         return
       end
       if e.nav ~= "mob" and not e.hunt.pulled then
         io.cmd('/nav id ' .. m.id .. ' distance=' .. (pulling and math.floor(reach * 0.8) or 10))
-        e.nav = "mob"
+        e.nav, e.nav_mob = "mob", m.id
       end
       e.status = (e.hunt.pulled and "Pulling " or "Going to ") .. (m.name or "?")
       return
@@ -728,7 +804,11 @@ function M.tick(e, world, s, io)
     return M.pause(e, io, "this server does not allow " .. s.mode .. " mode")
   end
   world.fighting = false
-  local f = fight_target(e, world, s)
+  -- Losing the pet cancels a pending pull. Actual attackers still take priority.
+  if pet_hunting(s) and not world.pet and e.engage_since then
+    e.engage_id, e.engage_since = 0, nil
+  end
+  local f = fight_target(e, world, s, io)
   if f then return fight(e, world, s, io, f) end
   fight_over(e, world, s, io)
   if me.casting then return end
