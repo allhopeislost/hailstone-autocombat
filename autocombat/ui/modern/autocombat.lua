@@ -1468,7 +1468,8 @@ end
 
 -- ---------------------------------------------------------------- the extended target window
 -- The pack's extended target window (lib/xtarget.lua), covered by this one of the same name, with Force and Ignore on
--- each mob: a forced mob gets a pulsing gold outline and FORCED, an ignored one is faded, struck through and IGNORED.
+-- each mob: a forced mob gets a pulsing gold outline and FORCED, an ignored one is faded, struck through and IGNORED,
+-- one left for now as out of reach is faded and UNREACHABLE.
 -- An older client without lib/xtarget.lua keeps its own window.
 local FORCE = { 1.0, 0.78, 0.25, 1 }
 local MARK_W = 52 -- the buttons' part of a row (unscaled)
@@ -1504,25 +1505,29 @@ end
 local xtOk, xtarget = pcall(dofile, "lib/xtarget.lua")
 if not xtOk or type(xtarget) ~= "table" or not xtarget.window then xtarget = nil end
 
--- The mob in a slot (r.n, 0-based) and its marks, from the script's state.
+local function listed(ids, id)
+  for _, v in ipairs(ids or {}) do if v == id then return true end end
+  return false
+end
+
+-- The mob in a slot (r.n, 0-based) and its marks, from the script's state: forced, ignored, out of reach.
 local function slotMob(r)
   local x = (live.st.xtargets or {})[r.n + 1]
   if not x or (x.id or 0) == 0 then return nil end
-  local ignored = false
-  for _, id in ipairs(live.st.ignored or {}) do if id == x.id then ignored = true end end
-  return x, live.st.force_id == x.id, ignored
+  return x, live.st.force_id == x.id, listed(live.st.ignored, x.id), listed(live.st.unreachable, x.id)
 end
 
 local XT_ROW = {
   width = MARK_W,
   style = function(r)
-    local x, forced, ignored = slotMob(r)
+    local x, forced, ignored, unreachable = slotMob(r)
     if not x then return nil end
     if forced then
       local p = 0.55 + 0.45 * math.sin(ui.GetTime() * 5)
       return { ring = { FORCE[1], FORCE[2], FORCE[3], 0.5 + 0.4 * p }, tag = { "FORCED", FORCE } }
     end
     if ignored then return { alpha = 0.45, strike = true, tag = { "IGNORED", C.muted } } end
+    if unreachable then return { alpha = 0.45, tag = { "UNREACHABLE", C.muted } } end
     return nil
   end,
   draw = function(r, x0, y0, x1, y1, s)

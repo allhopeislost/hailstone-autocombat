@@ -491,6 +491,13 @@ end
 
 -- ---------------------------------------------------------------- the window's functions
 
+-- The ids of a table keyed by them, as a list: a table keyed by ids would not cross to the window.
+local function id_list(t)
+  local out = {}
+  for id in pairs(t) do out[#out + 1] = id end
+  return out
+end
+
 hs.ui_function("state", function()
   return {
     open = open,
@@ -499,11 +506,8 @@ hs.ui_function("state", function()
     burn = E.burn,
     xtargets = xt_list,
     force_id = E.force_id,
-    ignored = (function() -- a list of ids: a table keyed by them would not cross to the window
-      local out = {}
-      for id in pairs(E.ignore) do out[#out + 1] = id end
-      return out
-    end)(),
+    ignored = id_list(E.ignore),
+    unreachable = id_list(E.unreachable),
     fight_id = E.running and E.fight_id or 0,
     mode = S.mode,
     style = S.style,

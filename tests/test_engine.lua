@@ -1373,7 +1373,8 @@ case("engine: reposition, a mob round a corner: closer after the wait, then a wa
   -- Still no sight: the other side is tried, then it gives up: nothing moves any more, so no "(repositioning)".
   local gave_up = run_until(e, w, s, io, REACH_LONG_MS, function() return logged(e, "giving up for now") end)
   check(gave_up, "gives up after the last rung")
-  eq(e.status, "Fighting a gnoll", "the status after giving up")
+  eq(e.status, "Cannot reach a gnoll", "the status after giving up")
+  eq(table.concat(io.said, ", "), "Auto Combat: Cannot reach a gnoll (not in sight)", "tells the player")
 end)
 
 case("engine: reposition, a walk round that runs out stops the walk and sticks again", function()
@@ -1688,4 +1689,157 @@ case("engine: pet hunt's walk-up sends what it did without the watchdog", functi
   e2.nav, e2.nav_mob = "mob", 9
   engine.tick(e2, w, s2, io2)
   eq(#sticks(io2), 0, "the pull's walk goes on: " .. table.concat(sticks(io2), ", "))
+end)
+
+-- ---------------------------------------------------------------- the reach watchdog gives up
+
+local UNREACHABLE_MS = 30000 -- engine.lua: how long a mob given up on is left while others are on the player
+local REACH_GIVE_UP_MS = 3 * REACH_LONG_MS -- room for every round the ladder has
+
+local function gave_up(e, w, s, io)
+  return run_until(e, w, s, io, REACH_LONG_MS, function() return logged(e, "giving up for now") end)
+end
+
+-- Mob 9 round a corner (no sight, the lowest health, so fought first) and mob 12 in sight, both on the player.
+local function reach_two(given)
+  local s, e, io, w, mob = reach_fight(given, { los = false, hp = 40 })
+  local rat = fake.spawn({ id = 12, name = "a rat", distance = 10, hp = 90 })
+  w.haters[#w.haters + 1] = rat
+  local spawn = w.spawn
+  w.spawn = function(id) return id == rat.id and rat or spawn(id) end
+  eq(e.fight_id, 9, "fights the gnoll first")
+  return s, e, io, w, mob, rat
+end
+
+case("engine: reposition gives up with another mob on the player: that one next, the first again after", function()
+  local s, e, io, w, mob, rat = reach_two()
+  check(gave_up(e, w, s, io), "gives up")
+  eq(table.concat(io.said, ", "), "Auto Combat: Cannot reach a gnoll (not in sight)", "tells the player once")
+  check(e.unreachable[9], "the gnoll is left for now")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(e.fight_id, 12, "fights the rat next")
+  check(io.has("/target id 12"), "targets the rat")
+  -- The rat dies: the gnoll is the only one left and is fought again, the mark or not.
+  rat.dead = true
+  w.haters = { mob }
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(e.fight_id, 9, "the gnoll again once the rat is dead")
+
+  -- The mark runs out: the gnoll can be chosen again while the rat lives (mezzed: the rat is not kept).
+  s, e, io, w, mob, rat = reach_two()
+  check(gave_up(e, w, s, io), "gives up (2)")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(e.fight_id, 12, "fights the rat (2)")
+  rat.mezzed = true
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(e.fight_id, 12, "a mezzed rat still beats the gnoll left for now")
+  run_for(e, w, s, io, UNREACHABLE_MS)
+  eq(e.unreachable[9], nil, "the mark is over")
+  eq(e.fight_id, 9, "the gnoll is chosen again")
+  eq(#io.said, 1, "told once per mob, not again on its new fight")
+end)
+
+case("engine: reposition gives up on the only mob: fights on, says it once, stops moving after its rounds", function()
+  local s, e, io, w = reach_fight(nil, { los = false })
+  check(gave_up(e, w, s, io), "gives up")
+  eq(e.fight_id, 9, "still fights it")
+  eq(next(e.unreachable), nil, "not left: nothing else to fight")
+  eq(e.status, "Cannot reach a gnoll", "the status")
+  run_for(e, w, s, io, REACH_GIVE_UP_MS)
+  eq(e.reach.state, "done", "every round used")
+  eq(#io.said, 1, "said once over all the rounds")
+  eq(e.running, true, "never pauses by itself")
+  io.clear()
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no more movement: " .. table.concat(sticks(io), ", "))
+  eq(e.status, "Cannot reach a gnoll", "the status stays")
+end)
+
+case("engine: reposition gives up in Hunter on the mob it walked to: skipped, engage cleared", function()
+  local s, e, io = setup({ mode = "hunter", general = { reposition = true } })
+  local mob = fake.spawn({ id = 9, name = "a gnoll", distance = 10, los = false })
+  local w = fake.world({ haters = {}, target = mob, me = { combat = true } })
+  e.engage_id = 9
+  engine.tick(e, w, s, io)
+  eq(e.fight_id, 9, "fights the mob it walked to")
+  check(gave_up(e, w, s, io), "gives up")
+  eq(e.engage_id, 0, "engage cleared")
+  check(e.skip[9] and e.skip[9] > w.now, "skipped for now")
+  eq(next(e.unreachable), nil, "not marked unreachable")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(e.fight_id, 0, "no longer fought")
+end)
+
+case("engine: reposition never drops a forced mob or Assist's mob", function()
+  local s, e, io, w = reach_two()
+  engine.force(e, 9, "a gnoll", io)
+  check(gave_up(e, w, s, io), "forced: gives up")
+  eq(e.status, "Cannot reach a gnoll", "forced: the status")
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(e.fight_id, 9, "forced: still the gnoll")
+  eq(next(e.unreachable), nil, "forced: not left")
+
+  local assist = fake.spawn({ id = 3, name = "Tank", npc = false })
+  s, e, io, w = reach_fight({ mode = "assist" }, { los = false, hp = 40 }, { assist = assist })
+  local rat = fake.spawn({ id = 12, name = "a rat", distance = 10, hp = 20 })
+  w.haters[#w.haters + 1] = rat
+  eq(e.fight_id, 9, "assist: fights the gnoll")
+  check(gave_up(e, w, s, io), "assist: gives up")
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(e.fight_id, 9, "assist: still the gnoll")
+  eq(next(e.unreachable), nil, "assist: not left")
+end)
+
+case("engine: Manual partial never moves; the status says why it cannot hit", function()
+  local s, e, io, w = reach_fight({ style = "partial" }, { los = false })
+  io.clear()
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no stick, no walk: " .. table.concat(sticks(io), ", "))
+  eq(e.status, "Fighting a gnoll (not in sight)", "the status")
+end)
+
+case("engine: the unreachable marks go on a pause, a zone, a profile switch and the mob's death", function()
+  local function marked()
+    local s, e, io, w, _, rat = reach_two()
+    check(gave_up(e, w, s, io), "gives up")
+    check(e.unreachable[9] and e.reach_told[9], "marked and told")
+    return s, e, io, w, rat
+  end
+  local s, e, io, w = marked()
+  engine.pause(e, io, "test")
+  eq(next(e.unreachable), nil, "pause: no marks")
+  eq(next(e.reach_told), nil, "pause: nothing told")
+
+  s, e, io, w = marked()
+  w.zone = "otherzone"
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(next(e.unreachable), nil, "zone: no marks")
+
+  s, e, io, w = marked()
+  engine.change_profile(e, io)
+  eq(next(e.unreachable), nil, "profile switch: no marks")
+  eq(next(e.reach_told), nil, "profile switch: nothing told")
+
+  s, e, io, w = marked()
+  w.haters[1].dead = true
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(next(e.unreachable), nil, "death: the mark is dropped")
+  eq(next(e.reach_told), nil, "death: the told mark is dropped")
+
+  eq(next(engine.new().unreachable), nil, "a new engine starts clean")
+end)
+
+case("engine: a zone change forgets the watchdog's state and marks, and stops its walk", function()
+  local s, e, io, w = reach_corner_walk()
+  -- Marks on a mob that is alive (they would stay in the old zone until their time is up).
+  e.unreachable[9], e.reach_told[9] = w.now + UNREACHABLE_MS, true
+  w.zone = "otherzone"
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/nav stop"), "the walk round stops")
+  eq(e.nav, nil, "no walk of ours")
+  eq(e.reach_walk, 0, "the walk is forgotten")
+  eq(e.reach.round, 0, "the ladder starts over")
+  eq(next(e.unreachable), nil, "no marks")
+  eq(next(e.reach_told), nil, "nothing told")
+  eq(e.reach_since, w.now, "the mob is watched afresh from the new zone")
 end)
