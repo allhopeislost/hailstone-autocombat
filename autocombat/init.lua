@@ -292,6 +292,19 @@ local function memorize_plan(now)
   mem.rev, mem.at = rev, now
 end
 
+-- What memorizing sends: /memspell, and the spell book kept open for a pass (see memorize.lua). Clients that do not
+-- say whether the book is open leave it to /memspell.
+local mem_io = {
+  cmd = function(line) mq.cmd(line) end,
+  book_open = function()
+    local p = hs.player()
+    if not p or p.spell_book_open == nil or type(hs.close_spell_book) ~= "function" then return nil end
+    return p.spell_book_open == true
+  end,
+  open_book = function() mq.cmd("/book 1") end,
+  close_book = function() hs.close_spell_book() end,
+}
+
 -- Nothing in the way of memorizing: no mob on the player, no cast, no walk, not in combat. If something is, what.
 local function memorize_free()
   local me = mq.TLO.Me
@@ -306,17 +319,17 @@ end
 -- memorizing (the tick then waits: a cast or a /stand would break it off).
 local function memorize_tick(now)
   if not loaded_for or mq.TLO.EverQuest.GameState() ~= "INGAME" or mem.broken == rev then
-    memorize.drop(MEM) -- zoning closes the book: a gem it waited for starts again afterwards
+    memorize.drop(MEM, mem_io) -- zoning closes the book: a gem it waited for starts again afterwards
     mem.status = nil
     return false
   end
   memorize_plan(now)
   if not mem.supported or mem.broken == rev or not (MEM.asked or (E.running and S.general.memorize_spells)) then
-    memorize.drop(MEM)
+    memorize.drop(MEM, mem_io)
     mem.status = nil
     return false
   end
-  local status, line, waits = memorize.step(MEM, mem.plan, mem.gems, gem_holds, memorize_free, now, act)
+  local status, line, waits = memorize.step(MEM, mem.plan, mem.gems, gem_holds, memorize_free, now, mem_io)
   if line then
     engine.note(E, line, act)
     -- In chat only what the player needs to see: a stall or Memorize now with nothing to do (each gem: the Log).

@@ -771,7 +771,7 @@ local function memorizeBar(x, y, w, s)
   local v = check("Memorize these spells, in this order##acmem", on)
   if v ~= nil then set("general.memorize_spells", v) end
   tip("While Auto Combat runs and nothing is fighting you, the spells that are on go into your spell gems in the"
-    .. " rows' order, one gem at a time (the client sits you down with the book open for each).")
+    .. " rows' order, one gem at a time (you sit with the spell book open until it is done).")
   ui.SameLine()
   if ui.SmallButton("Memorize now##acmemnow") and live.P then live.P.command("memorize_now") end
   tip("Memorize them now, also while Auto Combat is paused")

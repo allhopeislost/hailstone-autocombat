@@ -18,6 +18,7 @@ function M.new()
   return {
     active = nil,  -- { gem, name, since }: the gem being memorized
     stalled = false, -- a gem did not fill in time: no more until reset
+    book = false,    -- Auto Combat opened the spell book for this pass (and closes it after)
     asked = false, -- the player asked (Memorize now): it goes on, also while Auto Combat is paused, until done
   }
 end
@@ -63,10 +64,29 @@ function M.reset(st)
   st.stalled = false
 end
 
+-- The spell book: the client's /memspell opens it and closes it again for each gem, unless it was open already. So a
+-- pass opens it first (io.open_book, /book) and keeps it open (the player stays seated), and closes it when done; a
+-- book the player opened is left open. io.book_open() nil: the client does not say, and the book is left to /memspell.
+-- (/book opens it on the client's next frame: a book asked for but not open yet is closed one step later.)
+local function close_book(st, io)
+  if st.book and io and io.book_open then
+    if io.book_open() then io.close_book() else st.close_due = true end
+  end
+  st.book = false
+end
+
+local function close_due(st, io)
+  if not st.close_due then return end
+  st.close_due = false
+  if io and io.book_open and io.book_open() then io.close_book() end
+end
+
 -- Memorizing is not wanted now (paused, turned off): a gem it was waiting for is forgotten, so a later pass does not
--- count the pause against it.
-function M.drop(st)
+-- count the pause against it, and a book it opened is closed.
+function M.drop(st, io)
+  close_due(st, io)
   st.active = nil
+  close_book(st, io)
 end
 
 -- One step. free(): whether nothing stops it now (no fight, not casting, not moving), and if something does, what;
@@ -75,6 +95,7 @@ end
 -- do); and what it waits for, when a gem is to be done but something is in the way. io.cmd(line) sends the command.
 -- (A gem done goes straight on to the next, so nothing else comes in between.)
 function M.step(st, plan, gems, holds, free, now, io)
+  close_due(st, io)
   local a, line = st.active, nil
   if a then
     if (holds(a.gem) or ""):lower() == a.name:lower() then
@@ -82,10 +103,12 @@ function M.step(st, plan, gems, holds, free, now, io)
     elseif now - a.since > M.TIMEOUT_MS then
       st.active, st.stalled = nil, true
       line = "Could not memorize " .. a.name .. " in gem " .. a.gem .. "; stopped memorizing"
+      close_book(st, io)
     else
       local ok, why = free()
       if not ok then
         st.active = nil -- a fight (or a cast) broke it off: it starts again once free
+        close_book(st, io)
         return nil, nil, "Memorizing waits: " .. (why or "busy")
       end
       return "Memorizing " .. a.name .. " (gem " .. a.gem .. ")"
@@ -102,10 +125,20 @@ function M.step(st, plan, gems, holds, free, now, io)
         or "Nothing to memorize: the gems already hold the Spells rows"
     end
     st.asked = false
+    close_book(st, io)
     return nil, line
   end
   local ok, why = free()
-  if not ok then return nil, line, "Memorizing waits: " .. (why or "busy") end
+  if not ok then
+    close_book(st, io)
+    return nil, line, "Memorizing waits: " .. (why or "busy")
+  end
+  -- The book first (it opens on the client's next frame); the gem on the next step.
+  if not st.book and io.book_open and io.book_open() == false then
+    st.book = true
+    io.open_book()
+    return "Opening the spell book", line
+  end
   io.cmd(string.format('/memspell %d "%s"', gem, name))
   st.active = { gem = gem, name = name, since = now }
   return "Memorizing " .. name .. " (gem " .. gem .. ")", line

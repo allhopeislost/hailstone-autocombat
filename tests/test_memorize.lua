@@ -161,3 +161,75 @@ case("memorize: Memorize now with no spell rows says so", function()
   local _, line = memorize.step(st, memorize.plan({}, 2, book({})), 2, function() end, yes, 0, { cmd = function() end })
   eq(line, "Nothing to memorize: no spell rows are on, or no gems are known yet", "not 'already hold'")
 end)
+
+case("memorize: a pass opens the spell book first, keeps it open and closes it when done", function()
+  local p = memorize.plan(rows({ { name = "A" }, { name = "B" } }), 2, book({ "A", "B" }))
+  local c = client({})
+  c.open = false
+  c.io.book_open = function() return c.open end
+  c.io.open_book = function() c.lines[#c.lines + 1] = "/book 1" c.open = true end
+  c.io.close_book = function() c.lines[#c.lines + 1] = "close" c.open = false end
+  local st = memorize.new()
+  eq(memorize.step(st, p, 2, c.holds, yes, 0, c.io), "Opening the spell book", "the book first")
+  memorize.step(st, p, 2, c.holds, yes, 100, c.io)
+  eq(c.lines[2], '/memspell 1 "A"', "then the gem")
+  c.gems[1] = "A"
+  memorize.step(st, p, 2, c.holds, yes, 200, c.io)
+  eq(c.lines[3], '/memspell 2 "B"', "the book stays open: no second /book")
+  c.gems[2] = "B"
+  memorize.step(st, p, 2, c.holds, yes, 300, c.io)
+  eq(c.lines[4], "close", "closed when done")
+  eq(#c.lines, 4, "nothing more")
+end)
+
+case("memorize: a book the player opened stays open; a break-off closes the one it opened", function()
+  local p = memorize.plan(rows({ { name = "A" } }), 1, book({ "A" }))
+  local c = client({})
+  c.open = true
+  c.io.book_open = function() return c.open end
+  c.io.open_book = function() c.lines[#c.lines + 1] = "/book 1" c.open = true end
+  c.io.close_book = function() c.lines[#c.lines + 1] = "close" c.open = false end
+  local st = memorize.new()
+  memorize.step(st, p, 1, c.holds, yes, 0, c.io)
+  c.gems[1] = "A"
+  memorize.step(st, p, 1, c.holds, yes, 100, c.io)
+  eq(table.concat(c.lines, "|"), '/memspell 1 "A"', "not opened, not closed")
+  -- Opened by Auto Combat, then a fight.
+  c.gems[1], c.open, c.lines = nil, false, {}
+  memorize.step(st, p, 1, c.holds, yes, 200, c.io)
+  memorize.step(st, p, 1, c.holds, function() return false, "a mob is on you" end, 300, c.io)
+  eq(table.concat(c.lines, "|"), "/book 1|close", "closed on the break-off")
+  c.open, c.lines = true, {}
+  st.book = true
+  memorize.drop(st, c.io)
+  eq(c.lines[1], "close", "a pause closes it too")
+end)
+
+case("memorize: the book is closed on a stall, also when it opens a frame late; no book state is the old way", function()
+  local p = memorize.plan(rows({ { name = "A" } }), 1, book({ "A" }))
+  local c = client({})
+  c.open = false
+  c.io.book_open = function() return c.open end
+  c.io.open_book = function() c.lines[#c.lines + 1] = "/book 1" end -- opens a frame later
+  c.io.close_book = function() c.lines[#c.lines + 1] = "close" c.open = false end
+  local st = memorize.new()
+  eq(memorize.step(st, p, 1, c.holds, yes, 0, c.io), "Opening the spell book", "status")
+  -- A pause before the client opened it: closed once it is open.
+  memorize.drop(st, c.io)
+  eq(#c.lines, 1, "not open yet: nothing to close")
+  c.open = true
+  memorize.drop(st, c.io)
+  eq(c.lines[2], "close", "closed a step later")
+  -- A stall closes the book it opened.
+  c.lines, c.open = {}, false
+  memorize.step(st, p, 1, c.holds, yes, 1000, c.io)
+  c.open = true
+  memorize.step(st, p, 1, c.holds, yes, 1100, c.io)
+  memorize.step(st, p, 1, c.holds, yes, 1100 + memorize.TIMEOUT_MS + 1, c.io)
+  eq(table.concat(c.lines, "|"), '/book 1|/memspell 1 "A"|close', "closed on the stall")
+  -- A client that does not say: no /book, /memspell straight away.
+  local d = client({})
+  d.io.book_open = function() return nil end
+  memorize.step(memorize.new(), p, 1, d.holds, yes, 0, d.io)
+  eq(d.lines[1], '/memspell 1 "A"', "the old way")
+end)
