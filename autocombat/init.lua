@@ -292,11 +292,14 @@ local function memorize_plan(now)
   mem.rev, mem.at = rev, now
 end
 
--- Nothing in the way of memorizing: no mob on the player, no cast, no walk, not in combat.
+-- Nothing in the way of memorizing: no mob on the player, no cast, no walk, not in combat. If something is, what.
 local function memorize_free()
   local me = mq.TLO.Me
-  return world_mod.hater_count() == 0 and me.Casting() == nil and me.Moving() ~= true
-    and me.CombatState() ~= "COMBAT" and E.fight_id == 0
+  if world_mod.hater_count() > 0 or (E.running and E.fight_id ~= 0) then return false, "a mob is on you" end
+  if me.Casting() ~= nil then return false, "casting" end
+  if me.Moving() == true then return false, "moving" end
+  if me.CombatState() == "COMBAT" then return false, "in combat" end
+  return true
 end
 
 -- One memorizing step while Auto Combat runs with the setting on, or after Memorize now. Returns whether it is
@@ -313,9 +316,13 @@ local function memorize_tick(now)
     mem.status = nil
     return false
   end
-  local status, line = memorize.step(MEM, mem.plan, mem.gems, gem_holds, memorize_free, now, act)
-  if line then engine.note(E, line, act) end
-  mem.status = status
+  local status, line, waits = memorize.step(MEM, mem.plan, mem.gems, gem_holds, memorize_free, now, act)
+  if line then
+    engine.note(E, line, act)
+    -- In chat only what the player needs to see: a stall or Memorize now with nothing to do (each gem: the Log).
+    if not line:find("^Memorized ") then say(line .. ".") end
+  end
+  mem.status = status or waits
   return status ~= nil
 end
 

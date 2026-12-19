@@ -69,9 +69,10 @@ function M.drop(st)
   st.active = nil
 end
 
--- One step. free(): nothing stops it now (no fight, not casting, not moving); asked only when there is something to
--- do. Returns what it is doing (for the window and the status), or nil when there is nothing to do; and a line for
--- the log when a gem is done or the pass stalls. io.cmd(line) sends the command.
+-- One step. free(): whether nothing stops it now (no fight, not casting, not moving), and if something does, what;
+-- asked only when there is something to do. Returns what it is doing (for the window and the status; the tick waits
+-- while it is not nil), or nil; a line for the log (a gem done, the pass stalled, or Memorize now with nothing to
+-- do); and what it waits for, when a gem is to be done but something is in the way. io.cmd(line) sends the command.
 -- (A gem done goes straight on to the next, so nothing else comes in between.)
 function M.step(st, plan, gems, holds, free, now, io)
   local a, line = st.active, nil
@@ -81,19 +82,30 @@ function M.step(st, plan, gems, holds, free, now, io)
     elseif now - a.since > M.TIMEOUT_MS then
       st.active, st.stalled = nil, true
       line = "Could not memorize " .. a.name .. " in gem " .. a.gem .. "; stopped memorizing"
-    elseif not free() then
-      st.active = nil -- a fight (or a cast) broke it off: it starts again once free
-      return nil
     else
+      local ok, why = free()
+      if not ok then
+        st.active = nil -- a fight (or a cast) broke it off: it starts again once free
+        return nil, nil, "Memorizing waits: " .. (why or "busy")
+      end
       return "Memorizing " .. a.name .. " (gem " .. a.gem .. ")"
     end
   end
   local gem, name = M.next_gem(st, plan, gems, holds)
   if not gem then
+    if st.asked and not line then
+      local skipped = #(plan.too_high or {}) + #(plan.missing or {})
+      line = st.stalled and "Memorizing stopped (a gem did not fill in time)"
+        or skipped > 0 and string.format("Nothing to memorize: %d %s cannot go into a gem (see the Spells page)",
+          skipped, skipped == 1 and "spell" or "spells")
+        or next(plan.want) == nil and "Nothing to memorize: no spell rows are on, or no gems are known yet"
+        or "Nothing to memorize: the gems already hold the Spells rows"
+    end
     st.asked = false
     return nil, line
   end
-  if not free() then return nil, line end
+  local ok, why = free()
+  if not ok then return nil, line, "Memorizing waits: " .. (why or "busy") end
   io.cmd(string.format('/memspell %d "%s"', gem, name))
   st.active = { gem = gem, name = name, since = now }
   return "Memorizing " .. name .. " (gem " .. gem .. ")", line

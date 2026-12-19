@@ -133,3 +133,31 @@ case("memorize: a scribed spell with no level for the class counts as above the 
   eq(p.want[1], nil, "not memorized")
   eq(table.concat(p.too_high, ","), "Odd", "named")
 end)
+
+case("memorize: Memorize now says why when the spells cannot go into a gem", function()
+  local p = memorize.plan(rows({ { name = "A" }, { name = "B" } }), 2, function() return "level" end)
+  local st = memorize.new()
+  st.asked = true
+  local _, line = memorize.step(st, p, 2, function() return nil end, function() return true end, 0, { cmd = function() end })
+  eq(line, "Nothing to memorize: 2 spells cannot go into a gem (see the Spells page)", "not 'already hold'")
+end)
+
+case("memorize: a gem due while something is in the way waits and says why", function()
+  local p = memorize.plan(rows({ { name = "A" } }), 2, book({ "A" }))
+  local c = client({})
+  local st = memorize.new()
+  local status, line, waits = memorize.step(st, p, 2, c.holds, function() return false, "casting" end, 0, c.io)
+  eq(status, nil, "not memorizing")
+  eq(waits, "Memorizing waits: casting", "the reason")
+  eq(#c.lines, 0, "no /memspell")
+  memorize.step(st, p, 2, c.holds, yes, 1, c.io)
+  _, _, waits = memorize.step(st, p, 2, c.holds, function() return false, "moving" end, 2, c.io)
+  eq(waits, "Memorizing waits: moving", "broken off, with the reason")
+end)
+
+case("memorize: Memorize now with no spell rows says so", function()
+  local st = memorize.new()
+  st.asked = true
+  local _, line = memorize.step(st, memorize.plan({}, 2, book({})), 2, function() end, yes, 0, { cmd = function() end })
+  eq(line, "Nothing to memorize: no spell rows are on, or no gems are known yet", "not 'already hold'")
+end)
