@@ -31,6 +31,7 @@ local profs = nil                -- the profiles: { active, order, max, name_max
 local pd = { open = nil, name = "", copy = true, from = nil, parts = nil, err = nil }
 local cat = nil                  -- the conditions' catalog
 local PET_MIN, PET_REACH = 10, 140 -- pet hunt's distances, as lib/settings.lua (M.PET_MIN, M.PET_REACH) repairs them
+local B = nil                    -- the settings' bounds, as { lo, hi } by key
 local sel = { spells = nil, abilities = nil, items = nil } -- the selected row of each page
 local imported = {}               -- the last import's count, by page
 local whitelist_text = ""            -- the unsubmitted manual NPC name
@@ -1350,6 +1351,23 @@ local function generalPage(s)
   if v ~= nil then set("general.still_to_cast", v) end
   tip("Holds the stick and Auto Combat's walk until a cast is done, so moving does not interrupt it. " ..
     "Not for a bard. Needs Hailstone 0.7.4-beta or newer.")
+  v = check("Reposition when I cannot hit my target##acrepos", g.reposition)
+  if v ~= nil then set("general.reposition", v) end
+  tip("After a few seconds without a hit it steps closer, tries the other side, then walks round to the mob. "
+    .. "Manual partial never moves you.")
+  if g.reposition and B then
+    local ra, rc = B.reposition_after, B.reposition_close
+    ui.SameLine()
+    ui.Text("after seconds")
+    ui.SameLine()
+    local a = number("##acrepafter", g.reposition_after, 60 * s, ra[1], ra[2])
+    if a then set("general.reposition_after", a) end
+    ui.SameLine()
+    ui.Text("closer distance")
+    ui.SameLine()
+    local c = number("##acrepclose", g.reposition_close, 60 * s, rc[1], rc[2])
+    if c then set("general.reposition_close", c) end
+  end
   section("Pet and autoskill", s)
   v = check("Send my pet on each new target##acpet", g.pet_attack)
   if v ~= nil then set("general.pet_attack", v) end
@@ -1914,6 +1932,7 @@ ui.window("Auto Combat", function()
     rev = live.st.rev
   end
   cat = cat or live.P.catalog()
+  B = B or (live.P.bounds and live.P.bounds())
   if not S or not cat then return end
   hud.Window(nil, "Auto Combat", {
     shown = function() return live.st.open end,

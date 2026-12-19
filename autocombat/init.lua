@@ -542,6 +542,13 @@ hs.ui_function("profile", function(what, a, b, c)
   return ok == true or tostring(why or "That did not work.")
 end)
 hs.ui_function("catalog", function() return catalog end)
+-- The bounds the settings clamp to, so the window's inputs clamp the same way without the module.
+hs.ui_function("bounds", function()
+  return {
+    reposition_after = { settings_mod.REPOSITION_AFTER_MIN, settings_mod.REPOSITION_AFTER_MAX },
+    reposition_close = { settings_mod.REPOSITION_CLOSE_MIN, settings_mod.REPOSITION_CLOSE_MAX },
+  }
+end)
 hs.ui_function("spells", function(refresh) return spell_names(refresh) end)
 hs.ui_function("row_for_spell", function(name)
   if type(name) ~= "string" or name == "" then return nil end
