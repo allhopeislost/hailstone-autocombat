@@ -1235,3 +1235,251 @@ case("engine: auto attack without a height for the target keeps the flat distanc
   engine.tick(e2, fake.world({ me = { z = 60 }, haters = { far }, target = far }), s2, io2)
   check(not io2.has("/attack on"), "no attack past the flat range")
 end)
+
+-- ---------------------------------------------------------------- the reach watchdog (general.reposition)
+
+local reach_ladder = require('lib.reach_ladder')
+
+local REACH_TICK_MS = 500      -- the tests tick the watchdog this often
+local REACH_AFTER_MS = 4000    -- general.reposition_after (4 s) in ms
+local REACH_GRACE_MS = 3000    -- the verdict judges nothing in a fight younger than this
+local REACH_FIRST_MS = REACH_GRACE_MS + REACH_AFTER_MS -- the first action after the fight began
+local REACH_LONG_MS = 60000
+
+-- Ticks for `ms` more milliseconds, REACH_TICK_MS apart. `each(w)` runs before every tick when given.
+local function run_for(e, w, s, io, ms, each)
+  for _ = 1, ms // REACH_TICK_MS do
+    w.now = w.now + REACH_TICK_MS
+    if each then each(w) end
+    engine.tick(e, w, s, io)
+  end
+end
+
+-- Ticks until `done()` holds, at most `max_ms` more milliseconds; true when it held.
+local function run_until(e, w, s, io, max_ms, done)
+  for _ = 1, max_ms // REACH_TICK_MS do
+    w.now = w.now + REACH_TICK_MS
+    engine.tick(e, w, s, io)
+    if done() then return true end
+  end
+  return false
+end
+
+local function sticks(io)
+  local found = {}
+  for _, l in ipairs(io.lines) do
+    if l:find("^/stick") or l:find("^/nav") then found[#found + 1] = l end
+  end
+  return found
+end
+
+local function logged(e, text)
+  for _, l in ipairs(e.log) do
+    if l:find(text, 1, true) then return true end
+  end
+  return false
+end
+
+-- A fight on mob 9 with auto attack on; the first tick sticks. `mob` and `given` add to the defaults.
+local function reach_fight(given, mob_opts, world_opts)
+  given = given or {}
+  given.general = given.general or { reposition = true }
+  local s, e, io = setup(given)
+  local o = { id = 9, name = "a gnoll", distance = 10 }
+  for k, v in pairs(mob_opts or {}) do o[k] = v end
+  local mob = fake.spawn(o)
+  local wo = { haters = { mob }, target = mob, me = { combat = true } }
+  for k, v in pairs(world_opts or {}) do wo[k] = v end
+  local w = fake.world(wo)
+  engine.tick(e, w, s, io)
+  return s, e, io, w, mob
+end
+
+-- A mob out of reach (25 away: past its melee range), stepped in to, then hit: the closer stick is the fix.
+local function reach_fixed()
+  local s, e, io, w, mob = reach_fight(nil, { distance = 25, x = 25 })
+  run_for(e, w, s, io, REACH_FIRST_MS)
+  check(io.has("/stick id 9 3"), "stepped closer")
+  w.reach = { known = true, swing = {}, told_far = {} }
+  run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
+  eq(reach_ladder.fix(e.reach) and reach_ladder.fix(e.reach).distance, 3, "the closer stick is kept")
+  io.clear()
+  return s, e, io, w, mob
+end
+
+local function check_reach_clean(e, what)
+  eq(reach_ladder.fix(e.reach), nil, what .. ": no kept fix")
+  eq(e.reach.round, 0, what .. ": no round used")
+  eq(e.reach_busy, false, what .. ": not repositioning")
+end
+
+case("engine: reposition off, a mob out of sight for a minute: no extra command", function()
+  local s, e, io, w = reach_fight({ general = {} }, { los = false })
+  check(io.has("/stick id 9"), "the normal stick")
+  io.clear()
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#io.lines, 0, "nothing more: " .. table.concat(io.lines, ", "))
+  check(not logged(e, "Cannot hit"), "no watchdog note")
+end)
+
+case("engine: reposition, a mob round a corner: closer after the wait, then the walk is only noted", function()
+  local s, e, io, w = reach_fight(nil, { los = false })
+  io.clear()
+  run_for(e, w, s, io, REACH_FIRST_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "nothing before reposition_after")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer")
+  check(logged(e, "Cannot hit a gnoll (not in sight): moving closer"), "says why: " .. e.last)
+  eq(e.status, "Fighting a gnoll (repositioning)", "the status")
+  io.clear()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS)
+  eq(#sticks(io), 0, "the walk rung sends nothing yet")
+  check(logged(e, "walking round is not available yet"), "but is noted: " .. e.last)
+  -- The walk runs out, the other side is tried, then it gives up: nothing moves any more, so no "(repositioning)".
+  local gave_up = run_until(e, w, s, io, REACH_LONG_MS, function() return logged(e, "giving up for now") end)
+  check(gave_up, "gives up after the last rung")
+  eq(e.status, "Fighting a gnoll", "the status after giving up")
+end)
+
+case("engine: reposition sticks again once when its stick is gone, with the kept placement", function()
+  local s, e, io, w = reach_fixed()
+  w.stick = { active = false, target = 0 }
+  local acted = run_until(e, w, s, io, REACH_LONG_MS, function() return #sticks(io) > 0 end)
+  check(acted, "acts once the swings stop")
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "the stick again, at the kept placement")
+  check(logged(e, "Cannot hit a gnoll (too far): sticking again"), "says so: " .. e.last)
+  io.clear()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "not again within the retry gap")
+end)
+
+case("engine: reposition waits while the player moves by hand, and starts its clock over after", function()
+  local s, e, io, w = reach_fight(nil, { los = false }, { stick = { active = false, target = 0 } })
+  w.me.moving = true
+  io.clear()
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no action while the player moves: " .. table.concat(sticks(io), ", "))
+  w.me.moving = false
+  run_for(e, w, s, io, REACH_AFTER_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "the full wait again after the player stops")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9", "then sticks again")
+end)
+
+case("engine: reposition counts a stick the client does not report on as its own, so moving is not by hand", function()
+  local s, e, io, w = reach_fight(nil, { los = false }, { stick = { target = 9 } })
+  check(e.stick_id ~= 0, "our stick was sent")
+  w.me.moving = true
+  io.clear()
+  run_for(e, w, s, io, REACH_FIRST_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "acts while moving with the stick")
+end)
+
+case("engine: reposition is bounded on a flapping mob; a forced mob gets the ladder and is never dropped", function()
+  local other = fake.spawn({ id = 12, name = "a rat" })
+  local s, e, io, w = reach_fight(nil, { distance = 25, x = 25 },
+    { stick = { active = true, target = 0 } })
+  w.haters[#w.haters + 1] = other
+  engine.force(e, 9, "a gnoll", io)
+  w.reach = { known = true, swing = {}, told_far = {} }
+  io.clear()
+  local FLAP_MS, SWING_MS = 20000, 2000 -- a swing lands for 2 s out of every 20 s
+  local FLAP_RUN_MS = 5 * 60 * 1000       -- five minutes of fighting
+  local dropped = false
+  run_for(e, w, s, io, FLAP_RUN_MS, function(x)
+    if x.now % FLAP_MS < SWING_MS then x.reach.swing[9] = x.now end
+    if e.fight_id ~= 9 then dropped = true end
+  end)
+  check(not dropped, "the forced mob is never dropped")
+  eq(e.fight_id, 9, "still fighting it")
+  check(io.has("/stick id 9 3"), "the forced mob gets the ladder")
+  -- Per round: a re-stick may come before each of the 3 rungs and before the give-up; walk and give-up send nothing.
+  local RUNGS = 3
+  local bound = reach_ladder.MAX_ROUNDS * (2 * RUNGS + 1)
+  check(#sticks(io) <= bound, string.format("at most %d stick lines, got %d", bound, #sticks(io)))
+  io.clear()
+  run_for(e, w, s, io, REACH_LONG_MS, function(x)
+    if x.now % FLAP_MS < SWING_MS then x.reach.swing[9] = x.now end
+  end)
+  eq(#sticks(io), 0, "silent once the rounds are used up")
+end)
+
+case("engine: reposition, a mob too far that stays out of reach: closer, then the other side", function()
+  local s, e, io, w = reach_fight(nil, { distance = 25, x = 25 })
+  run_for(e, w, s, io, REACH_FIRST_MS)
+  check(io.has("/stick id 9 3"), "closer")
+  io.clear()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3 behind", "the other side")
+  check(logged(e, "Cannot hit a gnoll (too far): trying the other side"), "says so: " .. e.last)
+end)
+
+case("engine: reposition, a swing after the closer stick ends it and keeps that stick for the mob", function()
+  local s, e, io, w = reach_fixed()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS * 2, function(x) x.reach.swing[9] = x.now end)
+  eq(#sticks(io), 0, "no further command")
+  eq(e.status, "Fighting a gnoll", "no longer repositioning")
+  -- The engine sends its stick again (as after it lost it): the kept one, not the setting's.
+  e.stick_id = 0
+  run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "the kept stick")
+end)
+
+case("engine: reposition never moves the player in Manual partial", function()
+  local s, e, io, w = reach_fight({ style = "partial", general = { reposition = true } }, { los = false })
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no stick and no walk: " .. table.concat(sticks(io), ", "))
+  check(not logged(e, "Cannot hit"), "no watchdog note")
+end)
+
+case("engine: reposition leaves pet hunt to its own approach", function()
+  local s, e, io, w = reach_fight({ mode = "hunter", hunter = { pet_hunt = true }, general = { reposition = true } },
+    { distance = 25, x = 25 })
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no watchdog command: " .. table.concat(sticks(io), ", "))
+  check(not logged(e, "Cannot hit"), "no watchdog note")
+end)
+
+case("engine: reposition in Assist steps closer but never tries the other side", function()
+  local assist = fake.spawn({ id = 2, name = "Tank", npc = false, pc = true })
+  local s, e, io, w = reach_fight({ mode = "assist", general = { reposition = true } },
+    { distance = 25, x = 25, hp = 50 }, { assist = assist })
+  eq(e.fight_id, 9, "fighting the assist's mob")
+  run_for(e, w, s, io, REACH_LONG_MS)
+  check(io.has("/stick id 9 3"), "closer")
+  for _, l in ipairs(sticks(io)) do check(not l:find("behind", 1, true), "no other side: " .. l) end
+end)
+
+case("engine: pause, a profile switch and the mob's death start the watchdog over", function()
+  local s, e, io = reach_fixed()
+  engine.pause(e, io, "test")
+  check_reach_clean(e, "pause")
+  eq(e.reach_id, 0, "pause: no mob")
+
+  local s3, e3, io3, w3 = reach_fixed()
+  engine.change_profile(e3, io3)
+  check_reach_clean(e3, "profile switch")
+  io3.clear()
+  w3.now = w3.now + REACH_TICK_MS
+  engine.tick(e3, w3, s3, io3)
+  check(io3.has("/stick id 9"), "profile switch: the setting's stick again, not the old fix")
+  check(not io3.has("/stick id 9 3"), "profile switch: not the old fix")
+
+  local s4, e4, io4, w4, mob4 = reach_fixed()
+  mob4.dead = true
+  w4.haters = {}
+  w4.now = w4.now + REACH_TICK_MS
+  engine.tick(e4, w4, s4, io4)
+  check_reach_clean(e4, "death")
+  eq(e4.reach_id, 0, "death: no mob")
+end)
+
+case("engine: reposition sends nothing while the stick is held for a cast", function()
+  local s, e, io, w = reach_fight(nil, { distance = 25, x = 25 })
+  io.clear()
+  -- A hold that does not end within the run (release waits until the hold is old enough).
+  e.held, e.held_at = true, w.now + REACH_LONG_MS
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no watchdog stick while held: " .. table.concat(sticks(io), ", "))
+  check(not logged(e, "Cannot hit"), "no watchdog note")
+end)
