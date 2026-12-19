@@ -44,13 +44,19 @@ local SONG_SETTLE_MS = 500    -- a bard: after a song's own cast, this long befo
 -- Auto attack goes on within the target's MaxRangeTo plus this slack (the server decides whether a swing lands).
 local ATTACK_SLACK = 10
 local MIN_MELEE_RANGE = 14    -- MaxRangeTo is never below this; used when the snapshot has none
+local MOB_NAV_DISTANCE = 10  -- how near the hunt's and pet hunt's walk up to a mob goes
+-- Reach walk: a walk not yet seen running counts as ended only after this, so a snapshot read before the client
+-- started it is not taken as an arrival.
+local REACH_WALK_START_MS = 1000
 
 -- The reach watchdog's state (general.reposition), started over: the ladder, the closing-in track, the mob they
--- belong to, when the watchdog first saw that mob, and whether it is moving the player now.
+-- belong to, when the watchdog first saw that mob, whether it is moving the player now, and its mesh walk (the mob
+-- walked to, how near, when it was sent, whether the client was seen walking it).
 local function reset_reach(e)
   e.reach = reach_ladder.new()
   e.reach_track = reach_verdict.new_track()
   e.reach_id, e.reach_since, e.reach_busy = 0, nil, false
+  e.reach_walk, e.reach_walk_distance, e.reach_walk_at, e.reach_walk_seen = 0, nil, nil, false
 end
 
 function M.new()
@@ -135,6 +141,9 @@ local function release(e, world, io)
   if not e.held or world.me.casting or world.now - e.held_at < HOLD_GRACE_MS then return end
   io.cmd('/stick unpause')
   e.held = false
+  -- The watchdog's walk round was held too: the client may still read it as stopped this tick, so it gets its start
+  -- allowance again before a stopped walk counts as an arrival.
+  if e.reach_walk ~= 0 then e.reach_walk_at, e.reach_walk_seen = world.now, false end
 end
 
 -- Stops what Auto Combat started: its walk or /stick, the auto attack it turned on, the pet it sent (/pet back off).
@@ -523,6 +532,16 @@ local function pet_hunting(s)
   return s.mode == "hunter" and s.hunter.pet_hunt == true and s.hunter.style ~= "camp"
 end
 
+-- The watchdog's walk round to fight target f over the mesh, to within `near`. Sent once per walk; any other walk of
+-- ours stops first. The walk ends our stick (the client's rule).
+local function walk_to_mob(e, io, f, near)
+  if e.nav == "mob" and e.nav_mob == f.id and e.nav_near == near then return end
+  if e.nav then io.cmd('/nav stop') end
+  io.cmd('/nav id ' .. f.id .. ' distance=' .. near)
+  e.nav, e.nav_mob, e.nav_near = "mob", f.id, near
+  e.stick_id = 0
+end
+
 -- The /stick command for fight target f. fix, when given, overrides the general settings for this one stick:
 -- { distance = number, behind = boolean }; a field left out keeps the setting.
 local function stick_words(s, f, fix)
@@ -550,17 +569,56 @@ local REACH_DOING = {
   restick = "sticking again",
   closer = "moving closer",
   flip = "trying the other side",
-  walk = "walking round is not available yet",
-  walk_done = "the walk is over",
+  walk = "walking round over the mesh",
+  walk_done = "the walk is over, sticking again",
   give_up = "giving up for now",
 }
--- The actions that send a /stick now; the others are only logged until their rungs are built.
-local REACH_STICKS = { restick = true, closer = true, flip = true }
+-- The actions that send a /stick.
+local REACH_STICKS = { restick = true, closer = true, flip = true, walk_done = true }
 
 -- The stick placement the watchdog found for this mob, so a stick sent again does not put the setting's one back.
 local function kept_fix(e, s, f)
   if not s.general.reposition or e.reach_id ~= f.id then return nil end
   return reach_ladder.fix(e.reach)
+end
+
+-- Whether the watchdog's mesh walk to fight target f runs. A walk to another mob, or one the ladder no longer drives
+-- (reposition or stick turned off, pet hunt turned on, Manual partial), is forgotten; fight() then stops the client's
+-- walk.
+local function reach_walking(e, s, f)
+  local partial = s.mode == "manual" and s.style == "partial"
+  local driven = s.general.reposition and s.general.stick and not pet_hunting(s) and not partial
+  if e.reach_walk ~= 0 and (e.reach_walk ~= f.id or not driven) then
+    e.reach_walk, e.reach_busy = 0, false
+  end
+  return e.reach_walk == f.id
+end
+
+-- The watchdog's walk to f is over: the client stopped walking (after it was seen walking, or once it had time to
+-- start), or the player is within the close distance.
+local function reach_walk_arrived(e, world, s, f, d3)
+  if e.reach_walk ~= f.id then return false end
+  if d3 and d3 <= s.general.reposition_close then return true end
+  if world.nav_active then
+    e.reach_walk_seen = true
+    return false
+  end
+  return e.reach_walk_seen or world.now - e.reach_walk_at >= REACH_WALK_START_MS
+end
+
+-- Starts the watchdog's mesh walk to f through the shared approach path.
+local function start_reach_walk(e, world, io, f, near)
+  walk_to_mob(e, io, f, near)
+  e.reach_walk, e.reach_walk_distance, e.reach_walk_at, e.reach_walk_seen = f.id, near, world.now, false
+end
+
+-- Ends the watchdog's mesh walk to f: stops our walk if the client still walks it.
+local function end_reach_walk(e, world, io, f)
+  if e.nav == "mob" and e.nav_mob == f.id then
+    if world.nav_active then io.cmd('/nav stop') end
+    e.nav = nil
+  end
+  e.reach_walk, e.reach_walk_distance, e.reach_walk_at, e.reach_walk_seen = 0, nil, nil, false
 end
 
 -- No other mob that is fought may take this one's place (the haters that are alive, not a player's pet, not ignored).
@@ -594,19 +652,23 @@ local function reach_inputs(e, world, s, f, partial, pet_hunt)
     stick_target = stick.target,
     move_stuck = world.move_stuck == true,
     distance = d3,
-    walk_arrived = false,
+    walk_arrived = reach_walk_arrived(e, world, s, f, d3),
     only_hater = only_hater(e, world, f),
     forced = e.force_id == f.id,
   }
   return { stick_distance = g.stick_distance }, verdict_ctx, ladder_cfg, ladder_ctx
 end
 
--- Carries out one ladder action: a stick for the stick rungs, one log line for each.
-local function apply_reach(e, s, io, f, act)
+-- Carries out one ladder action: a stick for the stick rungs, a mesh walk for "walk", one log line for each.
+local function apply_reach(e, world, s, io, f, act)
   if not act then return end
   note(e, string.format("Cannot hit %s (%s): %s", f.name or "?", REACH_REASONS[act.reason] or act.reason,
     REACH_DOING[act.kind] or act.kind), io)
-  if REACH_STICKS[act.kind] then
+  if act.kind == "walk_done" then end_reach_walk(e, world, io, f) end
+  if act.kind == "walk" then
+    start_reach_walk(e, world, io, f, act.distance)
+    e.reach_busy = true
+  elseif REACH_STICKS[act.kind] then
     io.cmd(stick_words(s, f, { distance = act.distance, behind = act.behind }))
     e.stick_id = f.id
     e.reach_busy = true
@@ -623,8 +685,9 @@ local function watch_reach(e, world, s, io, f, partial, pet_hunt)
   end
   local verdict_cfg, verdict_ctx, ladder_cfg, ladder_ctx = reach_inputs(e, world, s, f, partial, pet_hunt)
   local verdict = reach_verdict.assess(world.me, f, world.reach, world.now, verdict_cfg, verdict_ctx)
-  if verdict == "ok" then e.reach_busy = false end
-  apply_reach(e, s, io, f, reach_ladder.step(e.reach, verdict, world.now, ladder_cfg, ladder_ctx))
+  -- A walk round runs to its end whatever the verdict says; it still moves the player.
+  if verdict == "ok" and e.reach_walk ~= f.id then e.reach_busy = false end
+  apply_reach(e, world, s, io, f, reach_ladder.step(e.reach, verdict, world.now, ladder_cfg, ladder_ctx))
   if e.reach_busy then e.status = "Fighting " .. (f.name or "?") .. " (repositioning)" end
 end
 
@@ -638,17 +701,23 @@ local function fight(e, world, s, io, f)
   -- Pet hunt: a fight can start before the player is near (the mob turns on the pet first). Walk on until it is within
   -- pet_stop and in sight; a stopped player walks again only past pet_stop + PET_STOP_SLACK, so a mob moving about does
   -- not toggle it.
-  local approach = false
+  local pet_approach = false
   if pet_hunting(s) then
     local limit = e.nav == "mob" and s.hunter.pet_stop or s.hunter.pet_stop + PET_STOP_SLACK
-    approach = (f.distance or 999) > limit or f.los == false
+    pet_approach = (f.distance or 999) > limit or f.los == false
   end
-  if approach then
-    if e.nav ~= "mob" or e.nav_mob ~= f.id then
+  -- The watchdog's walk round shares this path: it keeps its walk from being stopped below. Pet hunt keeps a walk of
+  -- ours to this mob (the hunt's or the pull's) as it is, and takes over only the watchdog's at its own distance.
+  local reach_walk_left = e.reach_walk == f.id
+  local walking = reach_walking(e, s, f)
+  if pet_approach then
+    if e.nav ~= "mob" or e.nav_mob ~= f.id or reach_walk_left then
       if e.nav then io.cmd('/nav stop') end
-      io.cmd('/nav id ' .. f.id .. ' distance=10')
-      e.nav, e.nav_mob = "mob", f.id
+      io.cmd('/nav id ' .. f.id .. ' distance=' .. MOB_NAV_DISTANCE)
+      e.nav, e.nav_mob, e.nav_near = "mob", f.id, MOB_NAV_DISTANCE
     end
+  elseif walking then
+    walk_to_mob(e, io, f, e.reach_walk_distance)
   elseif e.nav then
     io.cmd('/nav stop')
     e.nav = nil
@@ -667,7 +736,8 @@ local function fight(e, world, s, io, f)
   local partial = s.mode == "manual" and s.style == "partial"
   local pet_hunt = pet_hunting(s)
   if s.general.stick and not partial and not pet_hunt then
-    if e.stick_id ~= f.id and not e.held then
+    -- A stick would end the watchdog's walk: it sticks again itself when the walk is over.
+    if e.stick_id ~= f.id and not e.held and not walking then
       io.cmd(stick_words(s, f, kept_fix(e, s, f)))
       e.stick_id = f.id
     end
@@ -685,11 +755,13 @@ local function fight(e, world, s, io, f)
   if s.general.reposition and not e.held then watch_reach(e, world, s, io, f, partial, pet_hunt) end
   send_pet(e, world, s, io, f, pet_hunt)
   world.fighting = true
-  if approach then
+  if pet_approach then
     -- Still walking up: the rows wait until it stops (a cast would break off while moving).
     e.status = "Fighting " .. (f.name or "?") .. " (walking up)"
     return
   end
+  -- The watchdog's walk round (started or still running): the rows wait the same way.
+  if reach_walking(e, s, f) then return end
   fire_rows(e, world, s, io)
 end
 
@@ -866,8 +938,8 @@ local function hunt(e, world, s, io)
         return
       end
       if e.nav ~= "mob" or e.nav_mob ~= m.id then
-        io.cmd('/nav id ' .. m.id .. ' distance=10')
-        e.nav, e.nav_mob = "mob", m.id
+        io.cmd('/nav id ' .. m.id .. ' distance=' .. MOB_NAV_DISTANCE)
+        e.nav, e.nav_mob, e.nav_near = "mob", m.id, MOB_NAV_DISTANCE
       end
       e.status = (e.pet_sent[m.id] and "Pet sent at " or "Going to ") .. (m.name or "?")
       return

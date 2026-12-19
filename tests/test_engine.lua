@@ -1322,7 +1322,31 @@ case("engine: reposition off, a mob out of sight for a minute: no extra command"
   check(not logged(e, "Cannot hit"), "no watchdog note")
 end)
 
-case("engine: reposition, a mob round a corner: closer after the wait, then the walk is only noted", function()
+-- A self heal that fires on every tick it may, to see whether the rows run.
+local REACH_HEAL = { { name = "Heal", target = "self", phase = "always",
+  conditions = { { who = "me", what = "hp", op = "<", value = 50 } } } }
+local REACH_HEAL_SPELLS = { Heal = { gem = 1, ready = true, range = 0, self_only = true } }
+
+-- A mob round a corner (no sight), with the heal row; ticks until the watchdog's walk round has just been sent.
+-- `given` adds to the settings; `idle` leaves the client's walk reported as not running.
+local function reach_corner_walk(given, idle)
+  given = given or {}
+  given.general, given.spells = { reposition = true }, REACH_HEAL
+  local s, e, io, w = reach_fight(given, { los = false },
+    { me = { combat = true, hp = 30 }, spells = REACH_HEAL_SPELLS })
+  io.clear()
+  run_for(e, w, s, io, REACH_FIRST_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer first")
+  check(io.has("/cast 1"), "the rows fire before the walk")
+  w.nav_active = not idle
+  io.clear()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS)
+  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE, "then walks round")
+  io.clear()
+  return s, e, io, w
+end
+
+case("engine: reposition, a mob round a corner: closer after the wait, then a walk round and the stick again", function()
   local s, e, io, w = reach_fight(nil, { los = false })
   io.clear()
   run_for(e, w, s, io, REACH_FIRST_MS - REACH_TICK_MS)
@@ -1331,14 +1355,145 @@ case("engine: reposition, a mob round a corner: closer after the wait, then the 
   eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer")
   check(logged(e, "Cannot hit a gnoll (not in sight): moving closer"), "says why: " .. e.last)
   eq(e.status, "Fighting a gnoll (repositioning)", "the status")
+
+  s, e, io, w = reach_corner_walk()
+  check(logged(e, "Cannot hit a gnoll (not in sight): walking round over the mesh"), "says so: " .. e.last)
+  run_for(e, w, s, io, reach_ladder.WALK_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "the walk once, no stick while walking: " .. table.concat(sticks(io), ", "))
+  check(not io.has("/cast 1"), "the rows wait while walking")
+  eq(e.status, "Fighting a gnoll (repositioning)", "the status while walking")
+  -- The client ends the walk: the stick again at the close distance, and the rows run on.
+  w.nav_active = false
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "the stick again on arrival")
+  check(logged(e, "the walk is over, sticking again"), "says so: " .. e.last)
   io.clear()
-  run_for(e, w, s, io, reach_ladder.RETRY_MS)
-  eq(#sticks(io), 0, "the walk rung sends nothing yet")
-  check(logged(e, "walking round is not available yet"), "but is noted: " .. e.last)
-  -- The walk runs out, the other side is tried, then it gives up: nothing moves any more, so no "(repositioning)".
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/cast 1"), "the rows fire again")
+  -- Still no sight: the other side is tried, then it gives up: nothing moves any more, so no "(repositioning)".
   local gave_up = run_until(e, w, s, io, REACH_LONG_MS, function() return logged(e, "giving up for now") end)
   check(gave_up, "gives up after the last rung")
   eq(e.status, "Fighting a gnoll", "the status after giving up")
+end)
+
+case("engine: reposition, a walk round that runs out stops the walk and sticks again", function()
+  local s, e, io, w = reach_corner_walk()
+  run_for(e, w, s, io, reach_ladder.WALK_MS)
+  eq(table.concat(sticks(io), ", "), "/nav stop, /stick id 9 3", "stops the walk and sticks")
+  eq(e.nav, nil, "no walk of ours")
+end)
+
+case("engine: reposition, a walk round ends as soon as the player is within the close distance", function()
+  local s, e, io, w = reach_corner_walk()
+  w.haters[1].distance = reach_ladder.WALK_DISTANCE
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/nav stop, /stick id 9 3", "stops the walk and sticks")
+end)
+
+-- The client never reports the walk running (no path, or the snapshot lags): it counts as over this long after it was
+-- sent (engine.lua's REACH_WALK_START_MS).
+local REACH_WALK_START_MS = 1000
+
+case("engine: reposition, a walk round never seen running ends after its start allowance with one stick", function()
+  local s, e, io, w = reach_corner_walk(nil, true)
+  run_for(e, w, s, io, REACH_WALK_START_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "not over before the allowance: " .. table.concat(sticks(io), ", "))
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "over at the allowance: the stick, no /nav stop")
+  io.clear()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "no second stick: " .. table.concat(sticks(io), ", "))
+end)
+
+-- A walk round the ladder no longer drives (`change(s, w)`) stops at once and the rows run again.
+local function check_walk_dropped(what, given, change)
+  local s, e, io, w = reach_corner_walk(given)
+  change(s, w)
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/nav stop"), what .. ": the walk stops")
+  eq(e.nav, nil, what .. ": no walk of ours")
+  eq(e.reach_walk, 0, what .. ": the walk is forgotten")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/cast 1"), what .. ": the rows fire again")
+end
+
+case("engine: a walk round stops when stick or reposition goes off, pet hunt comes on or Manual goes partial", function()
+  check_walk_dropped("stick off", nil, function(s) s.general.stick = false end)
+  check_walk_dropped("Manual partial", nil, function(s) s.style = "partial" end)
+  check_walk_dropped("reposition off", nil, function(s) s.general.reposition = false end)
+  -- In sight and near: pet hunt has no walk of its own to make.
+  check_walk_dropped("pet hunt on", { mode = "hunter" }, function(s, w)
+    s.hunter.pet_hunt = true
+    w.haters[1].los = true
+  end)
+  -- Out of sight: pet hunt takes the walk over at its own distance.
+  local s, e, io, w = reach_corner_walk({ mode = "hunter" })
+  s.hunter.pet_hunt = true
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/nav stop, /nav id 9 distance=10", "pet hunt walks on at 10")
+  eq(e.reach_walk, 0, "the watchdog's walk is forgotten")
+end)
+
+case("engine: reposition, a mob far beyond stick range: the walk over the mesh comes first", function()
+  local far = reach_ladder.FAR_WALK_DISTANCE + 10
+  local s, e, io, w = reach_fight(nil, { distance = far, x = far })
+  io.clear()
+  run_for(e, w, s, io, REACH_FIRST_MS)
+  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE, "walks first")
+  check(logged(e, "Cannot hit a gnoll (too far): walking round over the mesh"), "says so: " .. e.last)
+end)
+
+case("engine: a walk round ends on a new fight target, the mob's death, a pause and a profile switch", function()
+  local function stopped(e, io, what)
+    check(io.has("/nav stop"), what .. ": the walk stops")
+    eq(e.nav, nil, what .. ": no walk of ours")
+  end
+  local other = fake.spawn({ id = 12, name = "a rat", distance = 10 })
+  local s, e, io, w = reach_corner_walk()
+  w.haters[#w.haters + 1] = other
+  local spawn = w.spawn
+  w.spawn = function(id) return id == other.id and other or spawn(id) end
+  engine.force(e, 12, "a rat", io)
+  w.target, w.target_id = other, 12
+  run_for(e, w, s, io, REACH_TICK_MS)
+  stopped(e, io, "new target")
+  eq(e.reach_walk, 0, "new target: the walk is forgotten")
+  check(io.has("/stick id 12"), "new target: the normal stick")
+
+  -- A tick on another mob that only targets it, then back to the first (the other died): the old walk stays over.
+  s, e, io, w = reach_corner_walk()
+  local rat = fake.spawn({ id = 12, name = "a rat", distance = 10 })
+  w.haters[#w.haters + 1] = rat
+  local spawn2 = w.spawn
+  w.spawn = function(id) return id == rat.id and rat or spawn2(id) end
+  engine.force(e, 12, "a rat", io)
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/target id 12"), "flip: targets the other")
+  rat.dead = true
+  w.haters = { w.haters[1] }
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(not io.has("/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE), "flip back: no walk again")
+  check(io.has("/stick id 9"), "flip back: the stick")
+
+  s, e, io, w = reach_corner_walk()
+  w.haters[1].dead = true
+  w.haters = {}
+  run_for(e, w, s, io, REACH_TICK_MS)
+  stopped(e, io, "death")
+
+  s, e, io, w = reach_corner_walk()
+  engine.pause(e, io, "test")
+  stopped(e, io, "pause")
+  eq(e.reach_walk, 0, "pause: the walk is forgotten")
+
+  s, e, io, w = reach_corner_walk()
+  engine.change_profile(e, io)
+  stopped(e, io, "profile switch")
+  eq(e.reach_walk, 0, "profile switch: the walk is forgotten")
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(not io.has("/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE), "profile switch: no walk again")
 end)
 
 case("engine: reposition sticks again once when its stick is gone, with the kept placement", function()
@@ -1393,9 +1548,10 @@ case("engine: reposition is bounded on a flapping mob; a forced mob gets the lad
   check(not dropped, "the forced mob is never dropped")
   eq(e.fight_id, 9, "still fighting it")
   check(io.has("/stick id 9 3"), "the forced mob gets the ladder")
-  -- Per round: a re-stick may come before each of the 3 rungs and before the give-up; walk and give-up send nothing.
-  local RUNGS = 3
-  local bound = reach_ladder.MAX_ROUNDS * (2 * RUNGS + 1)
+  -- Per round: a re-stick may come before each of the 3 rungs and before the give-up, one line per rung, and the
+  -- walk's end may stop the walk and stick again; the give-up sends nothing.
+  local RUNGS, WALK_END_LINES = 3, 2
+  local bound = reach_ladder.MAX_ROUNDS * (2 * RUNGS + 1 + WALK_END_LINES)
   check(#sticks(io) <= bound, string.format("at most %d stick lines, got %d", bound, #sticks(io)))
   io.clear()
   run_for(e, w, s, io, REACH_LONG_MS, function(x)
@@ -1482,4 +1638,54 @@ case("engine: reposition sends nothing while the stick is held for a cast", func
   run_for(e, w, s, io, REACH_LONG_MS)
   eq(#sticks(io), 0, "no watchdog stick while held: " .. table.concat(sticks(io), ", "))
   check(not logged(e, "Cannot hit"), "no watchdog note")
+end)
+
+-- engine.lua: a hold for a cast stays at least this long.
+local HOLD_GRACE_MS = 1500
+
+case("engine: a walk round held for a cast goes on after the cast; the rows wait for the walk's end", function()
+  local s, e, io, w = reach_corner_walk()
+  w.can_hold = true
+  w.me.casting = true
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/stick pause"), "the walk is held for the cast")
+  -- While held, the client reads the walk as stopped; it still does on the tick the hold is let go.
+  w.nav_active = false
+  run_for(e, w, s, io, HOLD_GRACE_MS)
+  w.me.casting = false
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/stick unpause"), "let go after the cast")
+  check(not io.has("/stick id 9 3") and not io.has("/nav stop"), "no early end of the walk: "
+    .. table.concat(sticks(io), ", "))
+  check(not logged(e, "the walk is over"), "the walk is not over")
+  eq(e.reach_walk, 9, "still walking round")
+  -- The walk runs again: the rows keep waiting.
+  w.nav_active = true
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS * 5)
+  eq(#sticks(io), 0, "walking on: " .. table.concat(sticks(io), ", "))
+  check(not io.has("/cast 1"), "the rows wait while walking")
+  -- The client ends the walk: the stick again, then the rows.
+  w.nav_active = false
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "the stick again on arrival")
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/cast 1"), "the rows fire again")
+end)
+
+case("engine: pet hunt's walk-up sends what it did without the watchdog", function()
+  -- Another walk of ours (to camp) is stopped first; a walk of ours to the mob already (the pull's) goes on.
+  local s, e, io = setup({ mode = "hunter", hunter = { pet_hunt = true } })
+  local mob = fake.spawn({ id = 9, name = "a gnoll", distance = 200 })
+  local w = fake.world({ haters = { mob }, target = mob, me = { combat = true } })
+  e.nav = "camp"
+  engine.tick(e, w, s, io)
+  eq(table.concat(sticks(io), ", "), "/nav stop, /nav id 9 distance=10", "stop, then the walk-up")
+  eq(e.stick_id, 0, "no stick")
+  local s2, e2, io2 = setup({ mode = "hunter", hunter = { pet_hunt = true } })
+  e2.nav, e2.nav_mob = "mob", 9
+  engine.tick(e2, w, s2, io2)
+  eq(#sticks(io2), 0, "the pull's walk goes on: " .. table.concat(sticks(io2), ", "))
 end)
