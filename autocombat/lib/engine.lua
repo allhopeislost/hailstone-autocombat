@@ -78,6 +78,9 @@ local function note(e, text, io)
   if io and io.trace then io.trace(text) end
 end
 
+-- A line in the log (and the window's last thing done) for something the script did outside a fight.
+function M.note(e, text, io) note(e, text, io) end
+
 local function stop_moving(e, io)
   if e.stick_id ~= 0 then
     io.cmd('/stick off')

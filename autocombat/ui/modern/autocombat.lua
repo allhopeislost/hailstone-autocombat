@@ -1,6 +1,6 @@
 -- Auto Combat's windows for the Modern pack. The script (../../init.lua) keeps the settings and runs the fight; these
 -- show its state and edit the settings through the script's functions (hs.Plugin("autocombat"): state, settings,
--- set, set_rows, set_ignore, whitelist, command, catalog, row_for_spell, clickies, row_for_item, profiles, profile).
+-- set, set_rows, set_ignore, whitelist, command, catalog, row_for_spell, clickies, row_for_item, profiles, profile, characters, copy_from).
 --   The compact window (opens with the script; /autocombat, or the EQ menu's Plugins > Auto Combat): the mode (Manual,
 --           Hunter, Assist; one the server turned off is greyed) and Manual's style (Full, Partial), Start / Pause,
 --           what it is doing and the last thing it did. Its gear opens the settings.
@@ -13,7 +13,8 @@
 --           hs.AbilityBook) as icon tiles, with a search and filters.
 --     Items: the same for the items carried with a click effect (worn or in a bag), picked from the ones the script
 --           finds (clickies); a tile shows the item's icon, the card its click spell, cast, recast and when it is ready.
---     Targeting (including Mob Con and zone whitelist), Hunter, Assist, Rest, General; Log: last actions.
+--     Targeting (including Mob Con and zone whitelist), Hunter, Assist, Rest, General (with a copy of chosen parts
+--           from another character's settings, on any server); Log: last actions.
 local hud = dofile("lib/hud.lua")
 local K = dofile("lib/dialogs_kit.lua")
 local T = hud.T
@@ -35,6 +36,10 @@ local imported = {}               -- the last import's count, by page
 local whitelist_text = ""            -- the unsubmitted manual NPC name
 local describe                   -- a condition as words (below)
 local profileBlock, profileDialogs, profileAction -- the profiles: the list, its dialogs, what they do (below)
+-- Copy from another character (the General page): the names (nil: read them again), why there are none, the parts
+-- that can be copied (the script's), the chosen name, the ticked parts by key, and the last copy's message.
+-- (names: { file, name, server, label } each; name: the chosen one of them.)
+local fromChar = { names = nil, reason = "", parts = {}, name = nil, ticked = {}, result = nil, ok = false }
 
 local MODES = { { "manual", "Manual" }, { "hunter", "Hunter" }, { "assist", "Assist" } }
 local STYLES = { { "full", "Full" }, { "partial", "Partial" } }
@@ -1182,6 +1187,109 @@ local function restPage(s)
   if sh then set("rest.stop_hp", sh) end
 end
 
+-- Copy from another character: the other characters with settings, on any server (read when the page opens and on
+-- Refresh, not each frame), the parts to take, and Copy.
+local function readCharacters()
+  local r = (live.P and live.P.characters()) or {}
+  fromChar.names, fromChar.reason, fromChar.parts = r.names or {}, r.reason or "", r.parts or {}
+  for _, p in ipairs(fromChar.parts) do
+    if fromChar.ticked[p.key] == nil then fromChar.ticked[p.key] = p.default == true end
+  end
+  local still = nil
+  for _, n in ipairs(fromChar.names) do
+    if fromChar.name and n.file == fromChar.name.file then still = n end
+  end
+  fromChar.name = still
+end
+
+-- A box for each part that belongs to a class (`class`), or for each that does not, side by side while they fit.
+local CHECK_BOX_W = 28 -- a checkbox's box and the gap before its label, at UI scale 1
+local ITEM_GAP = 8     -- between two checkboxes on one line (ImGui's ItemSpacing.x)
+
+local function partChecks(class, s)
+  local first, room = true, ui.GetContentRegionAvail()
+  local col = ui.GetCursorPos() -- a wrapped line starts in the same column, after the label
+  for _, p in ipairs(fromChar.parts) do
+    if (p.class == true) == class then
+      local w = ui.CalcTextSize(p.label) + CHECK_BOX_W * s
+      if not first and w <= room then
+        ui.SameLine()
+      elseif not first then
+        local _, y = ui.GetCursorPos()
+        ui.SetCursorPos(col, y)
+        room = ui.GetContentRegionAvail()
+      end
+      room = room - w - ITEM_GAP * s
+      first = false
+      local v = check(p.label .. "##acfrom" .. p.key, fromChar.ticked[p.key] == true)
+      if v ~= nil then fromChar.ticked[p.key] = v end
+    end
+  end
+end
+
+local FROM_COMBO_W = 260 -- the character list, wide enough for a name and its server
+
+local function characterCombo(s)
+  local none = #fromChar.names == 0
+  if none then ui.BeginDisabled(true) end
+  ui.SetNextItemWidth(FROM_COMBO_W * s)
+  if ui.BeginCombo("##acfromname", fromChar.name and fromChar.name.label or (none and "None" or "Choose a character"),
+      0) then
+    for i, n in ipairs(fromChar.names) do
+      local picked = fromChar.name ~= nil and n.file == fromChar.name.file
+      if ui.Selectable(n.label .. "##acfromname" .. i, picked) then fromChar.name, fromChar.result = n, nil end
+    end
+    ui.EndCombo()
+  end
+  if none then ui.EndDisabled() end
+  ui.SameLine()
+  if ui.Button("Refresh##acfromrefresh") then
+    readCharacters()
+    fromChar.result = nil
+  end
+  tip("Read the list of characters again")
+  if none and fromChar.reason ~= "" then note(fromChar.reason) end
+end
+
+local function copyFromSection(s)
+  if not fromChar.names then readCharacters() end
+  section("Copy from another character", s)
+  note("Takes the ticked parts of another character's settings (any server) into this character's. The mode and"
+    .. " style stay as they are; the other character's settings are only read.")
+  if #fromChar.parts == 0 then
+    note(fromChar.reason ~= "" and fromChar.reason or "Auto Combat did not answer; try again.")
+    if ui.Button("Refresh##acfromretry") then readCharacters() end
+    return
+  end
+  ui.Dummy(0, 2 * s)
+  field("Character", s)
+  characterCombo(s)
+  field("Settings", s)
+  partChecks(false, s)
+  field("Rotation", s)
+  partChecks(true, s)
+  note("Spells, abilities and items belong to a class: tick them only when copying from a character of the same"
+    .. " class.")
+  ui.Dummy(0, 4 * s)
+  local chosen = {}
+  for _, p in ipairs(fromChar.parts) do
+    if fromChar.ticked[p.key] then chosen[#chosen + 1] = p.key end
+  end
+  local can = live.P ~= nil and fromChar.name ~= nil and #chosen > 0
+  if not can then ui.BeginDisabled(true) end
+  if ui.Button((fromChar.name and ("Copy from " .. fromChar.name.name) or "Copy") .. "##acfromcopy") then
+    local r = live.P.copy_from(fromChar.name.file, chosen) or {}
+    fromChar.ok, fromChar.result = r.ok == true, r.message or "Auto Combat did not answer."
+  end
+  if not can then ui.EndDisabled() end
+  if can then tip("Replaces the ticked parts of this character's settings with " .. fromChar.name.label .. "'s") end
+  if fromChar.result then
+    ui.SameLine()
+    local c = fromChar.ok and C.good or C.danger
+    ui.TextColored(c[1], c[2], c[3], 1, fromChar.result)
+  end
+end
+
 local function generalPage(s)
   local g = S.general
   section("Melee", s, true)
@@ -1217,6 +1325,7 @@ local function generalPage(s)
   field("Seconds between two actions", s)
   local gap = number("##acgap", g.action_gap, 60 * s, 0.1, 5)
   if gap then set("general.action_gap", gap) end
+  copyFromSection(s)
 end
 
 local function logPage(s)
@@ -1544,7 +1653,7 @@ local PAGES = {
   { "hunter", "Hunter", "Finding mobs on its own: roaming the zone, or pulling to a camp." },
   { "assist", "Assist", "Fighting what your assist fights." },
   { "rest", "Rest", "Sitting between fights, and when to stop." },
-  { "general", "General", "Melee, your pet, and pacing." },
+  { "general", "General", "Melee, your pet, pacing, and copying from another character." },
   { "log", "Log", "The last things it did, newest first." },
 }
 local page = "spells"
@@ -1753,10 +1862,12 @@ end
 
 ui.window("Auto Combat", function()
   live.P = live.P or hs.Plugin("autocombat")
-  if not live.P or not hs.InGame() then return end
+  if not live.P or not hs.InGame() then fromChar.names = nil return end
   local st = live.P.state()
   if not st then live.P = nil end -- the script stopped: ask for it again next time
   live.st = st or {}
+  -- the other characters' list is read again each time the General page opens
+  if not live.st.settings_open or page ~= "general" then fromChar.names = nil end
   if not live.st.open and not live.st.settings_open then return end
   if live.st.rev ~= rev or not S then
     S = live.P.settings()

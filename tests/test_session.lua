@@ -6,24 +6,30 @@ local root = arg[0]:match("^(.*)/tests/run%.lua$") or "."
 local function value(x) return function() return x end end
 local function noop() end
 
-local function session(store, w)
+local function session(store, w, other)
   local command
   local io = fake.io()
-  local hs = { chat = noop, menu = noop, player = value({}), server_rule = noop, ui_function = noop,
+  local ui = {}
+  local hs = { chat = noop, menu = noop, player = value({}), server_rule = noop, ui_function = function(k, fn) ui[k] = fn end,
     hold_autoskill = noop }
   local me = { Name = value("Test") }
   local mq = { TLO = { Me = me, EverQuest = { Server = value("Test"), GameState = value("INGAME") } },
     gettime = value(1000), cmd = io.cmd, bind = function(_, fn) command = fn end, delay = coroutine.yield }
-  local modules = { mq = mq, hailstone = hs,
+  local modules = { lfs = {
+    dir = function() return ("Test_Other.lua"):gmatch(".+") end,
+    attributes = function(_, k) return k == "mode" and "file" or 200 end,
+  }, mq = mq, hailstone = hs,
     ["lib.world"] = { read = value(w), hater_count = value(0), alive = noop } }
   local env = setmetatable({
     require = function(name) return modules[name] or require(name) end,
-    loadfile = value(value(profiles.save(store))),
+    loadfile = function(path)
+      return value(path == "autocombat/Test_Other.lua" and other or profiles.save(store))
+    end,
   }, { __index = _G })
   local tick = coroutine.wrap(assert(loadfile(root .. "/autocombat/init.lua", "t", env)))
   tick()
   command("on")
-  return tick, command, io
+  return tick, command, io, ui
 end
 
 case("session: switching from assist to manual ends follow", function()
@@ -38,4 +44,22 @@ case("session: switching from assist to manual ends follow", function()
   tick()
   check(io.has("/nav stop"), "old navigation stopped")
   check(not io.has("/nav id 33 distance=20"), "no new follow")
+end)
+
+case("session: character copy reads the active profile and still accepts flat settings", function()
+  local src = profiles.load(nil, settings.repair)
+  profiles.create(src, "Raid", nil, {}, settings.defaults, settings.repair)
+  local raid = profiles.current(src)
+  raid.general.action_gap, raid.general.stick = 2, false
+  for _, data in ipairs({ profiles.save(src), raid }) do
+    local _, _, _, ui = session(profiles.load(nil, settings.repair), fake.world(), data)
+    check(ui.copy_from("Test_Other.lua", { "general" }).ok, "copy succeeded")
+    eq(ui.settings().general.action_gap, 2, "source gap")
+    eq(ui.settings().general.stick, false, "source stick")
+  end
+  src.active = "Missing"
+  local _, _, _, ui = session(profiles.load({ general = { action_gap = 1 } }, settings.repair),
+    fake.world(), profiles.save(src))
+  check(not ui.copy_from("Test_Other.lua", { "general" }).ok, "invalid profile rejected")
+  eq(ui.settings().general.action_gap, 1, "existing value preserved")
 end)
