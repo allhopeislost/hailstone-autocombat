@@ -889,7 +889,7 @@ local function hunt(e, world, s, io)
         return
       end
       if e.nav ~= "mob" and not e.hunt.pulled then
-        io.cmd('/nav id ' .. m.id .. ' distance=' .. (pulling and math.floor(reach * 0.8) or 10))
+        io.cmd('/nav id ' .. m.id .. ' distance=' .. (pulling and math.floor(reach * 0.8) or MOB_NAV_DISTANCE))
         e.nav, e.nav_mob = "mob", m.id
       end
       e.status = (e.hunt.pulled and "Pulling " or "Going to ") .. (m.name or "?")

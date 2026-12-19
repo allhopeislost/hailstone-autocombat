@@ -270,7 +270,7 @@ local function tlo_member(tlo_name, member)
   if tlo == nil then return nil end
   local read = tlo[member]
   if read == nil then return nil end
-  return read()
+  return (read())
 end
 
 -- A boolean member: true or false as the client says, nil when unknown.
@@ -280,8 +280,8 @@ local function tlo_bool(tlo_name, member)
   return nil
 end
 
--- The stick's state (MQ2MoveUtils' ${Stick}): whether a stick runs, whether it is within its distance, and the
--- spawn id it keeps to (0 none). Each field is nil when unknown.
+-- The stick's state (MQ2MoveUtils' ${Stick}): whether a stick runs, whether it is within its distance (or the
+-- target's reach without a stick distance), and the spawn id it keeps to (0 none). Each field is nil when unknown.
 local function stick_table()
   return {
     active = tlo_bool("Stick", "Active"),

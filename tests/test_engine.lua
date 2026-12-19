@@ -1793,6 +1793,58 @@ case("engine: reposition gives up with another mob on the player: that one next,
   eq(#io.said, 1, "told once per mob, not again on its new fight")
 end)
 
+-- The client takes the last /target the engine sent, as the fake world does not.
+local function follow_target(w, io)
+  for i = #io.lines, 1, -1 do
+    local id = tonumber(io.lines[i]:match("^/target id (%d+)$"))
+    if id then
+      w.target, w.target_id = w.spawn(id), id
+      return
+    end
+  end
+end
+
+-- Ticks until the watchdog gives up on the fight target, the client following each /target; true when it did.
+local function gave_up_following(e, w, s, io)
+  e.log = {}
+  for _ = 1, REACH_LONG_MS // REACH_TICK_MS do
+    w.now = w.now + REACH_TICK_MS
+    follow_target(w, io)
+    engine.tick(e, w, s, io)
+    if logged(e, "giving up for now") then return true end
+  end
+  return false
+end
+
+-- At most this many /target lines per UNREACHABLE_MS while every mob on the player is out of reach: one when a mark
+-- runs out and the other mob may be chosen again.
+local REACH_TARGETS_PER_MARK = 1
+
+case("engine: reposition gives up on two mobs on the player: it stays on one, no bounce between them", function()
+  local s, e, io, w, _, rat = reach_two()
+  rat.los = false
+  check(gave_up_following(e, w, s, io), "gives up on the gnoll")
+  check(e.reach.unreachable[9], "the gnoll is left for now")
+  check(gave_up_following(e, w, s, io), "gives up on the rat")
+  eq(e.fight_id, 12, "fought the rat")
+  eq(e.reach.unreachable[12], nil, "the rat is kept: the only mob not left")
+  io.clear()
+  local targets, strayed = 0, false
+  for _ = 1, REACH_LONG_MS // REACH_TICK_MS do
+    w.now = w.now + REACH_TICK_MS
+    follow_target(w, io)
+    local before = #io.lines
+    engine.tick(e, w, s, io)
+    for i = before + 1, #io.lines do
+      if io.lines[i]:find("^/target") then targets = targets + 1 end
+    end
+    strayed = strayed or not (e.fight_id == 9 or e.fight_id == 12)
+  end
+  check(not strayed, "fights one of them throughout")
+  local bound = REACH_TARGETS_PER_MARK * (REACH_LONG_MS // UNREACHABLE_MS + 1)
+  check(targets <= bound, string.format("at most %d /target lines, got %d", bound, targets))
+end)
+
 case("engine: reposition gives up on the only mob: fights on, says it once, stops moving after its rounds", function()
   local s, e, io, w = reach_fight(nil, { los = false })
   check(gave_up(e, w, s, io), "gives up")

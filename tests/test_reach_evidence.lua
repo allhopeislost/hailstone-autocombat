@@ -11,12 +11,14 @@ local MISS = 0
 local BLOCK = -1
 local ENV_FALL = 0xfc
 local ABOVE_SPELL = 232
-local TAIL = string.rep("\0", 30 - 13) -- pad to the 30-byte RoF2 OP_Damage
+local DAMAGE_HEAD = "<I2I2I1I4i4" -- target, source, type, spell id, amount
+local DAMAGE_WIRE_SIZE = 30         -- RoF2 OP_Damage on the wire
+local TAIL = string.rep("\0", DAMAGE_WIRE_SIZE - string.packsize(DAMAGE_HEAD)) -- the rest of the packet, zeroed
 local OTHER_MESSAGE = 125
 local MESSAGE_COLOR = 15
 
 local function damage(target, source, kind, spell_id, amount)
-  return string.pack("<I2I2I1I4i4", target, source, kind or DAMAGE_TYPE, spell_id or SPELL_NONE, amount or DAMAGE) .. TAIL
+  return string.pack(DAMAGE_HEAD, target, source, kind or DAMAGE_TYPE, spell_id or SPELL_NONE, amount or DAMAGE) .. TAIL
 end
 
 local function message(string_id)
@@ -37,7 +39,7 @@ case("reach_evidence: new table shape and opcodes", function()
   eq(evidence.DAMAGE_OPCODE, 0x6f15, "RoF2 OP_Damage")
   eq(evidence.MESSAGE_OPCODE, 0x213f, "RoF2 OP_SimpleMessage")
   eq(evidence.TOO_FAR_ID, 124, "too far string id")
-  eq(#damage(MOB, ME), 30, "test packet has the wire size")
+  eq(#damage(MOB, ME), DAMAGE_WIRE_SIZE, "test packet has the wire size")
 end)
 
 case("reach_evidence: only my own damage packets set the swing time", function()

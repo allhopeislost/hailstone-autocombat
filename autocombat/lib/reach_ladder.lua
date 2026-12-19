@@ -1,5 +1,5 @@
 -- Auto Combat: the reach ladder. Pure state machine that turns the reach verdict (lib/reach_verdict.lua) into
--- one movement step at a time: confirm a bad verdict, then climb the rungs (closer, other side, walk), then
+-- one movement step at a time: confirm a bad verdict, then climb the rungs in an order that depends on the reason, then
 -- give up, cool down and try another round. It only reports actions; the engine sends the commands.
 -- No mq, no io, no globals. All times are milliseconds.
 local M = {}
