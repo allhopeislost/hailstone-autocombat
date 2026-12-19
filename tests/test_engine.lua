@@ -1204,3 +1204,34 @@ case("engine: a non-bard's cast still waits, however long it goes", function()
   engine.tick(e, w, s, io)
   eq(e.hunt, nil, "waits")
 end)
+
+case("engine: auto attack goes on by the 3D distance, so a mob far up a hill is not near", function()
+  local function attacks(me, mob, no_my_z)
+    local s, e, io = setup({})
+    local w = fake.world({ me = me, haters = { mob }, target = mob })
+    if no_my_z then w.me.z = nil end
+    engine.tick(e, w, s, io)
+    return io.has("/attack on")
+  end
+  -- Flat 10 away, 60 above: within MaxRangeTo + slack on the flat, far out of it in 3D.
+  check(not attacks({ z = 0 }, fake.spawn({ id = 9, distance = 10, z = 60 })), "no attack on the hill")
+  -- Flat 10 away, 5 above: near in 3D too.
+  check(attacks({ z = 0 }, fake.spawn({ id = 9, distance = 10, z = 5 })), "attacks when near in 3D")
+  -- Flat 20 away on the same floor: the edge of 14 + 10 still holds.
+  check(attacks({ z = 100 }, fake.spawn({ id = 9, distance = 20, z = 100 })), "same floor, flat range")
+  -- No height known for the player: the flat distance as before.
+  check(attacks({}, fake.spawn({ id = 9, distance = 10, z = 60 }), true), "no player z: flat distance")
+end)
+
+case("engine: auto attack without a height for the target keeps the flat distance", function()
+  local s, e, io = setup({})
+  local mob = fake.spawn({ id = 9, distance = 10 })
+  mob.z = nil
+  engine.tick(e, fake.world({ me = { z = 60 }, haters = { mob }, target = mob }), s, io)
+  check(io.has("/attack on"), "attacks on the flat distance")
+  local far = fake.spawn({ id = 9, distance = 30 })
+  far.z = nil
+  local s2, e2, io2 = setup({})
+  engine.tick(e2, fake.world({ me = { z = 60 }, haters = { far }, target = far }), s2, io2)
+  check(not io2.has("/attack on"), "no attack past the flat range")
+end)

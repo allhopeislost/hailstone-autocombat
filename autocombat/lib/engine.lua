@@ -37,6 +37,9 @@ local PET_REACH = 140
 local PET_STOP_SLACK = 20     -- pet hunt: a stopped player walks up again only this far past pet_stop
 local HOLD_GRACE_MS = 1500    -- a hold made for a cast stays at least this long, for a cast the server starts late
 local SONG_SETTLE_MS = 500    -- a bard: after a song's own cast, this long before its repeats no longer count
+-- Auto attack goes on within the target's MaxRangeTo plus this slack (the server decides whether a swing lands).
+local ATTACK_SLACK = 10
+local MIN_MELEE_RANGE = 14    -- MaxRangeTo is never below this; used when the snapshot has none
 
 function M.new()
   return {
@@ -448,6 +451,21 @@ local function pet_record(e, world, io, pet, f, on_it)
   return p
 end
 
+-- The player's 3D distance to a target: its flat distance (Spawn.Distance, x/y only) with the height gap added, so a
+-- mob up or down a steep hill is not taken as near. Without a height for either side, the flat distance as it is.
+local function reach_distance(me, t)
+  local flat = t.distance
+  if not flat then return nil end
+  if not (me.z and t.z) then return flat end
+  local dz = t.z - me.z
+  return math.sqrt(flat * flat + dz * dz)
+end
+
+local function in_attack_range(me, t)
+  local d = reach_distance(me, t)
+  return d ~= nil and d <= (t.max_range or MIN_MELEE_RANGE) + ATTACK_SLACK
+end
+
 local function send_pet(e, world, s, io, f, force)
   local pet = world.pet
   if not ((s.general.pet_attack or force) and pet) then return end
@@ -552,7 +570,7 @@ local function fight(e, world, s, io, f)
   end
   -- A stick started while a cast goes: held at once.
   if world.me.casting then hold(e, world, s, io) end
-  if s.general.attack and not world.me.combat and (t.distance or 999) <= (t.max_range or 14) + 10 then
+  if s.general.attack and not world.me.combat and in_attack_range(world.me, t) then
     io.cmd('/attack on')
     e.attack_on = true
   end
