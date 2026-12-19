@@ -489,6 +489,20 @@ local function pet_hunting(s)
   return s.mode == "hunter" and s.hunter.pet_hunt == true and s.hunter.style ~= "camp"
 end
 
+-- The /stick command for fight target f. fix, when given, overrides the general settings for this one stick:
+-- { distance = number, behind = boolean }; a field left out keeps the setting.
+local function stick_words(s, f, fix)
+  local distance, behind = s.general.stick_distance, s.general.behind
+  if fix then
+    if fix.distance ~= nil then distance = fix.distance end
+    if fix.behind ~= nil then behind = fix.behind end
+  end
+  local words = '/stick id ' .. f.id
+  if distance > 0 then words = words .. ' ' .. distance end
+  if behind then words = words .. ' behind' end
+  return words
+end
+
 local function fight(e, world, s, io, f)
   if f.id ~= e.fight_id then
     e.fight_id = f.id
@@ -529,10 +543,7 @@ local function fight(e, world, s, io, f)
   local pet_hunt = pet_hunting(s)
   if s.general.stick and not partial and not pet_hunt then
     if e.stick_id ~= f.id and not e.held then
-      local words = '/stick id ' .. f.id
-      if s.general.stick_distance > 0 then words = words .. ' ' .. s.general.stick_distance end
-      if s.general.behind then words = words .. ' behind' end
-      io.cmd(words)
+      io.cmd(stick_words(s, f))
       e.stick_id = f.id
     end
   elseif world.now - e.last_face >= FACE_MS and not world.me.moving and not world.me.casting then

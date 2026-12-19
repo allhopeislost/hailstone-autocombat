@@ -37,6 +37,21 @@ case("engine: manual full targets the mob on you, sticks, attacks, sends the pet
   eq(io.pet_attacks, 0, "the pet order not asked again")
 end)
 
+case("engine: the stick line carries the stick distance and behind exactly as set", function()
+  local function stick_line(general)
+    local s, e, io = setup({ general = general })
+    local mob = fake.spawn({ id = 9, name = "a gnoll", distance = 12 })
+    engine.tick(e, fake.world({ haters = { mob }, target = mob }), s, io)
+    for _, l in ipairs(io.lines) do
+      if l:find("^/stick") then return l end
+    end
+  end
+  eq(stick_line({}), "/stick id 9", "no distance, not behind")
+  eq(stick_line({ stick_distance = 15 }), "/stick id 9 15", "with a distance")
+  eq(stick_line({ behind = true }), "/stick id 9 behind", "behind")
+  eq(stick_line({ stick_distance = 15, behind = true }), "/stick id 9 15 behind", "distance and behind")
+end)
+
 case("engine: a client that reads the pet's target sends the order again until the pet is on it", function()
   local s, e, io = setup({})
   local pet = fake.spawn({ id = 2, npc = false })
