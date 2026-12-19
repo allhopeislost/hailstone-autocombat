@@ -26,6 +26,7 @@ case("conditions: numbers, booleans, buffs, missing subjects", function()
   check(not conditions.holds({ who = "target", what = "hp", op = "is", value = 1 }, w), "wrong op")
   check(not conditions.holds({ who = "nobody", what = "hp", op = "<", value = 1 }, w), "unknown subject")
   check(conditions.all({}, w), "no conditions")
+  check(conditions.all({ { who = "nobody", what = "hp", op = "<", value = 1, enabled = false } }, w), "an off one")
   eq(conditions.describe({ who = "target", what = "hp", op = "<", value = 50 }), "Target Health % < 50", "described")
 end)
 

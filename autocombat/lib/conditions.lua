@@ -78,9 +78,10 @@ function M.holds(c, world)
   return compare(subject[c.what], c.op, tonumber(c.value))
 end
 
+-- Every condition that is on holds (an off one, enabled false, is kept in the row but not counted).
 function M.all(conditions, world)
   for _, c in ipairs(conditions or {}) do
-    if not M.holds(c, world) then return false end
+    if c.enabled ~= false and not M.holds(c, world) then return false end
   end
   return true
 end

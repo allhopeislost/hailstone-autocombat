@@ -246,3 +246,34 @@ case("engine: a shared-timer row the game refuses still gives up its turn", func
   eq(io.used[1], "skill:Backstab", "tried first")
   eq(io.used[2], "skill:Bash", "Bash next, although Backstab was refused")
 end)
+
+case("rules: an off condition is kept but not counted; all off fires as with none", function()
+  local r = rows({ { name = "Heal", target = "self", phase = "always", conditions = {
+    { who = "me", what = "hp", op = "<", value = 50 },
+    { who = "me", what = "mana", op = ">", value = 20, enabled = false } } } })
+  eq(r[1].conditions[1].enabled, true, "on by default")
+  eq(r[1].conditions[2].enabled, false, "off is kept")
+  local odd = rows({ { name = "Heal", conditions = { { who = "me", what = "hp", op = "<", value = 50, enabled = "no" },
+    { who = "me", what = "hp", op = "<", value = 50, enabled = 0 } } } })
+  eq(odd[1].conditions[1].enabled, true, "a string is not a switch: on")
+  eq(odd[1].conditions[2].enabled, true, "nor a number")
+  local w = fake.world({ spells = { Heal = { gem = 1, ready = true, range = 100 } } })
+  w.me.mana = 5
+  local m = rules.new_memory()
+  eq(rules.blocker("spells", 1, r[1], w, m), "conditions", "the health condition still counts")
+  w.me.hp = 30
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "the off mana condition does not")
+  r[1].conditions[1].enabled = false
+  w.me.hp = 100
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "all off: as with none")
+end)
+
+case("rules: an off own-debuff condition is not watched", function()
+  local r = rows({ { name = "Imprecation", target = "enemy", recast = 60, per_target = true, conditions = {
+    { who = "target", what = "mybuff", op = "lacks", value = "Imprecation", enabled = false } } } })
+  local w = fake.world({ target = fake.spawn({ id = 10, buffs = { Imprecation = "mine" } }),
+    spells = { Imprecation = { gem = 1, ready = true, range = 200 } } })
+  w.fighting = true
+  check(rules.watches_debuff(r[1], w) == nil, "not watched")
+  eq(rules.blocker("spells", 1, r[1], w, rules.new_memory()), "", "fires though mine is on: the check is off")
+end)

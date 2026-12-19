@@ -312,9 +312,10 @@ end
 local function summary(r)
   local parts = { label(cat.targets, r.target), label(cat.phases, r.phase) }
   if (r.recast or 0) > 0 then parts[#parts + 1] = "every " .. seconds(r.recast) .. (r.per_target and " each" or "") end
-  local n = #r.conditions
-  if n == 1 then parts[#parts + 1] = describe(r.conditions[1])
-  elseif n > 1 then parts[#parts + 1] = n .. " conditions" end
+  local n, off = #r.conditions, 0
+  for _, c in ipairs(r.conditions) do if c.enabled == false then off = off + 1 end end
+  if n == 1 then parts[#parts + 1] = describe(r.conditions[1]) .. (off == 1 and " (off)" or "")
+  elseif n > 1 then parts[#parts + 1] = n .. " conditions" .. (off > 0 and (" (" .. off .. " off)") or "") end
   return table.concat(parts, DOT)
 end
 
@@ -507,7 +508,9 @@ local function rotation(list, rows, w, h, s)
     T.Text(nx, ly, T.Fit(summary(r), swx1 - pw - nx - 8 * s, T.font.small), C.muted, T.font.small, nil, dim)
     if hovered and not dragging and not swHover and #r.conditions > 0 then
       local lines = { "Fires when:" }
-      for _, c in ipairs(r.conditions) do lines[#lines + 1] = "  " .. describe(c) end
+      for _, c in ipairs(r.conditions) do
+        lines[#lines + 1] = "  " .. describe(c) .. (c.enabled == false and "  (off)" or "")
+      end
       ui.SetTooltip(table.concat(lines, "\n"))
     end
   end
@@ -566,17 +569,57 @@ local function fresh(who, p)
   return { who = who, what = p.id, op = op, value = p.default, radius = p.radius }
 end
 
+-- Each condition on its own line: its switch (an off condition keeps its values but does not count), who, what,
+-- the comparison and the value, and x to remove it.
+local COND_SWITCH_W, COND_SWITCH_H = 24, 13 -- the condition switch, at UI scale 1
+local COND_SWITCH_GAP = 4                   -- between the switch and the line
+local COND_SWITCH_DROP = 3                  -- the switch's drop, to sit level with the combos' text (frame padding)
+local COND_OFF_SHOWN = 0.45                 -- how much of an off condition's line shows through its veil
+local COND_VEIL_ROUND = 5                   -- the veil's corner radius: the Modern pack's FrameRounding
+
+-- The switch in front of a condition line; returns whether the condition is on, and where the line starts.
+local function conditionSwitch(c, list, rows, s)
+  local x, y = ui.GetCursorScreenPos()
+  local _, th = T.TextSize("Ag", T.font.normal)
+  local y0 = y + math.max(0, (th - COND_SWITCH_H * s) / 2) + COND_SWITCH_DROP * s
+  local x1, y1 = x + COND_SWITCH_W * s, y0 + COND_SWITCH_H * s
+  local on = c.enabled ~= false
+  if T.Hit("##accondon", x, y0, x1, y1) then
+    c.enabled = not on
+    on = not on
+    push(list, rows)
+  end
+  local hovered = ui.IsItemHovered()
+  if hovered then ui.SetTooltip(on and "On: click to skip this condition" or "Off: click to use this condition again") end
+  switch(x, y0, x1, y1, on, hovered, s, 1)
+  local lx = x1 + COND_SWITCH_GAP * s
+  ui.SetCursorScreenPos(lx, y)
+  return on, lx, y
+end
+
+-- An off condition's line is veiled in the window's own colour after it is drawn: its dropdowns and tooltips are
+-- windows of their own and stay clear, and the line stays editable.
+-- x0, y0: where the line starts; y1: the bottom of its frames (the who combo's); the right end is the last item's.
+local function veil(x0, y0, y1, s)
+  local _, _, x1 = ui.GetItemRect()
+  local w = C.window
+  ui.DrawRectFilled(x0, y0, x1, y1, w[1], w[2], w[3], 1 - COND_OFF_SHOWN, COND_VEIL_ROUND * s)
+end
+
 local function conditionEditor(list, row, rows, s)
   local remove = nil
-  local avail = ui.GetContentRegionAvail()
+  local avail = ui.GetContentRegionAvail() - (COND_SWITCH_W + COND_SWITCH_GAP) * s
   local gap = 4 * s
   local wWho, wWhat, wOp = avail * 0.24, avail * 0.33, avail * 0.13
   local wVal = avail - wWho - wWhat - wOp - 4 * gap - 24 * s
   for i, c in ipairs(row.conditions) do
     ui.PushID("accond" .. i)
+    local on, lx, ly = conditionSwitch(c, list, rows, s)
     local who = combo("##who", cat.subjects, c.who, wWho)
+    local _, _, _, fy1 = ui.GetItemRect()
     if who and who ~= c.who then
       row.conditions[i] = fresh(who, cat.properties[who][1])
+      row.conditions[i].enabled = c.enabled -- an off condition stays off
       push(list, rows)
     end
     ui.SameLine(0, gap)
@@ -585,8 +628,10 @@ local function conditionEditor(list, row, rows, s)
     local prop
     for _, p in ipairs(props) do if p.id == (what or c.what) then prop = p end end
     if what and what ~= c.what and prop then
+      local was = c.enabled
       row.conditions[i] = fresh(c.who, prop)
       c = row.conditions[i]
+      c.enabled = was -- an off condition stays off
       push(list, rows)
     end
     if prop then
@@ -625,6 +670,7 @@ local function conditionEditor(list, row, rows, s)
     ui.SameLine(0, gap)
     if ui.SmallButton("x") then remove = i end
     tip("Remove this condition")
+    if not on then veil(lx, ly, fy1, s) end
     ui.PopID()
   end
   if remove then
@@ -635,7 +681,7 @@ local function conditionEditor(list, row, rows, s)
     row.conditions[#row.conditions + 1] = { who = "me", what = "hp", op = "<", value = 50 }
     push(list, rows)
   end
-  tip("Every condition must hold for the row to fire")
+  tip("Every condition that is on must hold for the row to fire")
 end
 
 -- The selected row: its spell or ability as the book shows it (icon, numbers), then what makes it fire.

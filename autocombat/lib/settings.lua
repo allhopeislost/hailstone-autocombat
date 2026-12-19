@@ -116,7 +116,7 @@ function M.condition(c)
   if type(c) ~= "table" then return nil end
   local p = catalog.property(c.who, c.what)
   if not p or not catalog.valid_op(p.kind, c.op) then return nil end
-  local out = { who = c.who, what = c.what, op = c.op }
+  local out = { who = c.who, what = c.what, op = c.op, enabled = bool(c.enabled, true) } -- off: kept, not counted
   if p.kind == "buff" then out.value = text(c.value, "")
   elseif p.kind == "count" then
     out.value = number(c.value, p.default or 0, 0, 100)
