@@ -1195,6 +1195,10 @@ local function generalPage(s)
     v = check("behind##acbehind", g.behind)
     if v ~= nil then set("general.behind", v) end
   end
+  v = check("Stand still while casting##acstill", g.still_to_cast)
+  if v ~= nil then set("general.still_to_cast", v) end
+  tip("Holds the stick and Auto Combat's walk until a cast is done, so moving does not interrupt it. " ..
+    "Not for a bard. Needs Hailstone 0.7.4-beta or newer.")
   section("Pet and autoskill", s)
   v = check("Send my pet on each new target##acpet", g.pet_attack)
   if v ~= nil then set("general.pet_attack", v) end

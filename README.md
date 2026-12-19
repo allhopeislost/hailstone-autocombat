@@ -229,6 +229,12 @@ Summon Companion brought it), on any client. A new pet (resummoned mid-fight) is
 feign death, since it would put you back on the mob's hate list. A pet that is too far away is noted once per mob in
 the log.
 
+**Stand still while casting** (General page, on by default): while a spell or a clicky with a cast time goes,
+Auto Combat holds its `/stick` and its walk where they are (`/stick pause`), so moving does not interrupt the cast,
+and lets them go on once the cast is over (a cast that does not start is let go after a moment). Your own casts
+are held for too. It is left out for a bard, who sings on the move, and needs a Hailstone client with `/stick pause`
+(0.7.4-beta or newer); an older one simply moves as before.
+
 Your own movement keys stop any walk or `/stick` it started. Auto Combat pauses by itself when you die, when your
 health falls below the mark you set on the Rest page, or when the server does not allow the mode.
 

@@ -25,6 +25,7 @@ function M.defaults()
       stick = true,               -- keep in melee range (/stick); off: face it only
       stick_distance = 0,         -- 0: inside melee range
       behind = false,             -- /stick behind
+      still_to_cast = true,       -- hold /stick and the walk while a cast goes (not for a bard)
       pet_attack = true,          -- send the pet on each new fight target
       hold_autoskill = true,      -- the Ability Book's autoskill waits while Auto Combat runs
       action_gap = 0.4,           -- seconds between two actions

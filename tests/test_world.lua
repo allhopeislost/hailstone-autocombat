@@ -39,7 +39,12 @@ local function client(spawns, xtargets, target_id, me)
   })
   mq.TLO.Me = value({ ID = 1, Name = "Tester", CleanName = "Tester", PctHPs = 100, PctMana = 100,
     PctEndurance = 100, CurrentMana = 1000, Combat = true, CombatState = "COMBAT", Pet = pet,
-    Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed })
+    Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed,
+    Class = value({ ID = me and me.class or 1 }) })
+  -- A client with /stick pause has Stick.Stopped (me.old_client: one without).
+  local stick = {}
+  if not (me and me.old_client) then stick.Stopped = false end
+  mq.TLO.Stick = value(stick)
   mq.TLO.EverQuest = value({ GameState = "INGAME" })
   mq.TLO.Group = value({ Members = 0, MainAssist = absent })
   mq.TLO.Navigation = value({ Active = false, MeshLoaded = true, MeshComplete = true, TilesBuilt = 1, TilesTotal = 1 })
@@ -207,4 +212,15 @@ case("world: poisoned, diseased and cursed from the client's spawn members, unkn
   eq(w.target.diseased, true, "target diseased")
   eq(w.target.poisoned, false, "target not poisoned")
   eq(w.spawn(11).poisoned, nil, "unknown without its buffs")
+end)
+
+case("world: a client with /stick pause can hold; a bard is known", function()
+  local _, world = client({}, {}, 0, { class = 8 })
+  local w = world.read(settings.defaults())
+  eq(w.can_hold, true, "Stick.Stopped: /stick pause is there")
+  eq(w.me.bard, true, "a bard")
+  local _, old = client({}, {}, 0, { old_client = true })
+  local o = old.read(settings.defaults())
+  eq(o.can_hold, false, "an older client: no hold")
+  eq(o.me.bard, false, "not a bard")
 end)
