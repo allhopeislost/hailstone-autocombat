@@ -781,7 +781,7 @@ local function memorizeBar(x, y, w, s)
   note(status)
   if m and m.supported and #(m.extra or {}) > 0 then
     local wc = C.danger
-    ui.PushTextWrapPos(ui.GetCursorPosX() + w)
+    ui.PushTextWrapPos(0)
     ui.TextColored(wc[1], wc[2], wc[3], 1, string.format("%d spells for %d gems: %s %s no gem, so %s never fire.",
       m.gems + #m.extra, m.gems, table.concat(m.extra, ", "), #m.extra == 1 and "gets" or "get",
       #m.extra == 1 and "it does" or "they"))
