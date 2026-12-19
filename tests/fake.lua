@@ -10,6 +10,7 @@ function M.spawn(t)
     mezzed = t.mezzed, slowed = t.slowed, snared = t.snared, rooted = t.rooted, players_near = t.players_near,
     poisoned = t.poisoned, diseased = t.diseased, cursed = t.cursed,
     owned = t.owned, dead = t.dead == true, faction_con = t.faction_con,
+    target_known = t.target_known, target_id = t.target_id, -- a pet: what it attacks (lib/world.lua)
   }
   if t.buffs then
     s.buffs_known = true
@@ -81,8 +82,12 @@ function M.world(opts)
 end
 
 function M.io()
-  local io = { lines = {}, used = {}, said = {}, casting_now = false }
+  local io = { lines = {}, used = {}, said = {}, casting_now = false, pet_attacks = 0 }
   io.cmd = function(line) io.lines[#io.lines + 1] = line end
+  io.pet_attack = function()
+    io.pet_attacks = io.pet_attacks + 1
+    io.lines[#io.lines + 1] = '/pet attack'
+  end
   io.consider = function(id, name)
     io.considered = { id = id, name = name }
     return true -- silent packet request; no /consider or /target chat commands
@@ -98,7 +103,7 @@ function M.io()
     for _, l in ipairs(io.lines) do if l == line then return true end end
     return false
   end
-  function io.clear() io.lines, io.used, io.said = {}, {}, {} end
+  function io.clear() io.lines, io.used, io.said, io.pet_attacks = {}, {}, {}, 0 end
   return io
 end
 

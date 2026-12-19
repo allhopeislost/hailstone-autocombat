@@ -24,6 +24,7 @@ case("engine: manual full targets the mob on you, sticks, attacks, sends the pet
   check(io.has("/stick id 9"), "sticks")
   check(io.has("/attack on"), "attacks")
   check(io.has("/pet attack"), "pet")
+  eq(io.pet_attacks, 1, "the pet order once")
   eq(io.used[1], "skill:Kick", "the ability first")
   eq(e.fight_id, 9, "fighting it")
   io.clear()
@@ -33,6 +34,250 @@ case("engine: manual full targets the mob on you, sticks, attacks, sends the pet
   engine.tick(e, w, s, io)
   check(io.has("/cast 2"), "the spell")
   check(not io.has("/stick id 9") and not io.has("/pet attack"), "not again")
+  eq(io.pet_attacks, 0, "the pet order not asked again")
+end)
+
+case("engine: a client that reads the pet's target sends the order again until the pet is on it", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false })
+  pet.target_known, pet.target_id = true, 0
+  local mob = fake.spawn({ id = 9 })
+  local function at(now) return fake.world({ haters = { mob }, target = mob, pet = pet, now = now }) end
+  engine.tick(e, at(100000), s, io)
+  eq(io.pet_attacks, 1, "sent")
+  engine.tick(e, at(102900), s, io)
+  eq(io.pet_attacks, 1, "not again within the gap")
+  engine.tick(e, at(103000), s, io)
+  eq(io.pet_attacks, 2, "again: the pet did not take it")
+  pet.target_id = 7
+  engine.tick(e, at(108900), s, io)
+  eq(io.pet_attacks, 2, "the second gap is twice the first")
+  engine.tick(e, at(109000), s, io)
+  eq(io.pet_attacks, 3, "again: the pet is on another mob")
+  pet.target_id = 9
+  engine.tick(e, at(109100), s, io)
+  engine.tick(e, at(120000), s, io)
+  eq(io.pet_attacks, 3, "never while the pet is on the fight target")
+
+  -- A pet already on the mob (sent by the player) is left alone, and nothing is called back on pause.
+  local s2, e2, io2 = setup({})
+  local mob2 = fake.spawn({ id = 10 })
+  local pet2 = fake.spawn({ id = 3, npc = false })
+  pet2.target_known, pet2.target_id = true, 10
+  engine.tick(e2, fake.world({ haters = { mob2 }, target = mob2, pet = pet2 }), s2, io2)
+  eq(io2.pet_attacks, 0, "not sent")
+  check(not e2.pet_out, "not Auto Combat's to call back")
+
+  -- io.pet_retry_ms sets the gap (Triune's is longer).
+  local s3, e3, io3 = setup({})
+  io3.pet_retry_ms = function() return 5000 end
+  pet.target_id = 0
+  engine.tick(e3, at(100000), s3, io3)
+  engine.tick(e3, at(104000), s3, io3)
+  eq(io3.pet_attacks, 1, "not again within the longer gap")
+  engine.tick(e3, at(105000), s3, io3)
+  eq(io3.pet_attacks, 2, "again after it")
+end)
+
+case("engine: an order sent while the pet was far goes again the moment it comes near, not after the gap", function()
+  local s, e, io = setup({})
+  io.pet_retry_ms = function() return 5000 end
+  local pet = fake.spawn({ id = 2, npc = false, x = 400 })
+  pet.target_known, pet.target_id = true, 0
+  local mob = fake.spawn({ id = 9 })
+  local function at(now) return fake.world({ haters = { mob }, target = mob, pet = pet, now = now }) end
+  engine.tick(e, at(100000), s, io)
+  eq(io.pet_attacks, 1, "sent while far")
+  engine.tick(e, at(100500), s, io)
+  eq(io.pet_attacks, 1, "not again while still far")
+  pet.x = 20 -- Summon Companion
+  engine.tick(e, at(100600), s, io)
+  eq(io.pet_attacks, 2, "at once when near")
+  engine.tick(e, at(101000), s, io)
+  eq(io.pet_attacks, 2, "then the gap again")
+end)
+
+case("engine: the pet order stops after a few tries, each gap twice the one before, and says so once", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false })
+  pet.target_known, pet.target_id = true, 0
+  local mob = fake.spawn({ id = 9, name = "a gnoll" })
+  local function at(now) return fake.world({ haters = { mob }, target = mob, pet = pet, now = now }) end
+  local sent = {}
+  for now = 100000, 200000, 100 do
+    local before = io.pet_attacks
+    engine.tick(e, at(now), s, io)
+    if io.pet_attacks > before then sent[#sent + 1] = now end
+  end
+  eq(#sent, 4, "four orders in all")
+  eq(sent[2] - sent[1], 3000, "then 3 s")
+  eq(sent[3] - sent[2], 6000, "then 6 s")
+  eq(sent[4] - sent[3], 12000, "then 12 s")
+  local said = 0
+  for _, l in ipairs(e.log) do if l:find("does not take the order on a gnoll", 1, true) then said = said + 1 end end
+  eq(said, 1, "logged once")
+  -- Logged only once the last order had its whole gap.
+  local s2, e2, io2 = setup({})
+  local logged_at
+  for now = 100000, 200000, 100 do
+    engine.tick(e2, at(now), s2, io2)
+    if not logged_at and e2.last:find("does not take the order", 1, true) then logged_at = now end
+  end
+  eq(logged_at, sent[4] + 24000, "after the fourth order's 24 s gap")
+  -- The next target is a fresh start.
+  local mob2 = fake.spawn({ id = 10 })
+  engine.tick(e, fake.world({ haters = { mob2 }, target = mob2, pet = pet, now = 200100 }), s, io)
+  eq(io.pet_attacks, 5, "sent on the next target")
+end)
+
+case("engine: a pet that leaves the fight target is sent back after a grace, at most every 5 s", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false })
+  pet.target_known, pet.target_id = true, 0
+  local mob = fake.spawn({ id = 9 })
+  local function at(now) return fake.world({ haters = { mob }, target = mob, pet = pet, now = now }) end
+  engine.tick(e, at(100000), s, io)
+  pet.target_id = 9
+  engine.tick(e, at(100500), s, io)
+  eq(io.pet_attacks, 1, "on it")
+  -- A focus change reads no target for a moment: not sent inside the grace.
+  pet.target_id = 0
+  engine.tick(e, at(105000), s, io)
+  engine.tick(e, at(106400), s, io)
+  eq(io.pet_attacks, 1, "not inside the grace")
+  pet.target_id = 9
+  engine.tick(e, at(106500), s, io)
+  pet.target_id = 7 -- pulled onto another mob
+  engine.tick(e, at(107000), s, io)
+  engine.tick(e, at(108400), s, io)
+  eq(io.pet_attacks, 1, "still inside the grace")
+  engine.tick(e, at(108500), s, io)
+  eq(io.pet_attacks, 2, "sent back")
+  pet.target_id = 9
+  engine.tick(e, at(109000), s, io)
+  pet.target_id = 7
+  engine.tick(e, at(109100), s, io)
+  engine.tick(e, at(113400), s, io)
+  eq(io.pet_attacks, 2, "not within 5 s of the last order")
+  engine.tick(e, at(113500), s, io)
+  eq(io.pet_attacks, 3, "sent back again after 5 s")
+end)
+
+case("engine: a pet that keeps leaving is sent back at most three times per target", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false, target_known = true, target_id = 9 })
+  local mob = fake.spawn({ id = 9 })
+  engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet, now = 100000 }), s, io)
+  eq(io.pet_attacks, 0, "already on it")
+  -- The player sent it: no record, so the first drift is a first order. Then it is confirmed, leaves, and so on.
+  local function run(from, to)
+    for now = from, to, 100 do
+      pet.target_id = (now // 8000) % 2 == 0 and 9 or 7 -- on it 8 s, off it 8 s
+      engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet, now = now }), s, io)
+    end
+  end
+  run(100100, 400000)
+  eq(e.pet_sent[9].rounds, 3, "three rounds sent back")
+  local sent = io.pet_attacks
+  check(sent > 3 and sent <= 4 * 4, "each round has its own few tries, no more")
+  run(400100, 1000000)
+  eq(io.pet_attacks, sent, "then no more")
+end)
+
+case("engine: a pet that has used its rounds and leaves again is noted once", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false, target_known = true, target_id = 9 })
+  local mob = fake.spawn({ id = 9, name = "a gnoll" })
+  for now = 100000, 600000, 100 do
+    pet.target_id = (now // 8000) % 2 == 0 and 9 or 7
+    engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet, now = now }), s, io)
+  end
+  local said = 0
+  for _, l in ipairs(e.log) do if l:find("keeps leaving a gnoll", 1, true) then said = said + 1 end end
+  eq(said, 1, "noted once")
+end)
+
+case("engine: a return to an earlier target sends at once, and a mezzed mob gets no order", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false, target_known = true, target_id = 0 })
+  local a = fake.spawn({ id = 9 })
+  local b = fake.spawn({ id = 10 })
+  engine.tick(e, fake.world({ haters = { a }, target = a, pet = pet, now = 100000 }), s, io)
+  pet.target_id = 9
+  engine.tick(e, fake.world({ haters = { a }, target = a, pet = pet, now = 100100 }), s, io)
+  e.force_id = 10
+  engine.tick(e, fake.world({ haters = { a, b }, target = b, pet = pet, now = 100200 }), s, io)
+  eq(io.pet_attacks, 2, "sent at B")
+  pet.target_id = 10
+  e.force_id = 9
+  engine.tick(e, fake.world({ haters = { a, b }, target = a, pet = pet, now = 100300 }), s, io)
+  eq(io.pet_attacks, 3, "at once back on A, no grace from the old record")
+
+  local s2, e2, io2 = setup({})
+  local mezzed = fake.spawn({ id = 11, mezzed = true })
+  engine.tick(e2, fake.world({ target = mezzed, haters = { mezzed }, pet = pet, now = 100000 }), s2, io2)
+  eq(io2.pet_attacks, 0, "not at a mezzed mob")
+end)
+
+case("engine: a new pet mid-fight gets the order at once, and none goes while the player feigns death", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false })
+  pet.target_known, pet.target_id = true, 0
+  local mob = fake.spawn({ id = 9 })
+  engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet, now = 100000 }), s, io)
+  eq(io.pet_attacks, 1, "sent")
+  local pet2 = fake.spawn({ id = 3, npc = false })
+  pet2.target_known, pet2.target_id = true, 0
+  engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet2, now = 100100 }), s, io)
+  eq(io.pet_attacks, 2, "the new pet at once")
+
+  local s2, e2, io2 = setup({})
+  local w = fake.world({ haters = { mob }, target = mob, pet = pet, me = { feigned = true } })
+  engine.tick(e2, w, s2, io2)
+  eq(io2.pet_attacks, 0, "not while feigned")
+end)
+
+case("engine: an older client sends once more when the pet comes within reach, and logs a far pet once", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false, x = 400 })
+  local mob = fake.spawn({ id = 9, name = "a gnoll" })
+  local function at(now) return fake.world({ haters = { mob }, target = mob, pet = pet, now = now }) end
+  engine.tick(e, at(100000), s, io)
+  eq(io.pet_attacks, 1, "sent")
+  local warned = 0
+  for _, l in ipairs(e.log) do if l:find("too far from a gnoll", 1, true) then warned = warned + 1 end end
+  eq(warned, 1, "the far pet is logged")
+  engine.tick(e, at(110000), s, io)
+  eq(io.pet_attacks, 1, "not again while it is still far")
+  pet.x = 100
+  engine.tick(e, at(110100), s, io)
+  eq(io.pet_attacks, 2, "once more within reach")
+  engine.tick(e, at(120000), s, io)
+  eq(io.pet_attacks, 2, "and no more")
+  warned = 0
+  for _, l in ipairs(e.log) do if l:find("too far from a gnoll", 1, true) then warned = warned + 1 end end
+  eq(warned, 1, "logged once")
+end)
+
+case("engine: the pet order is asked once per fight target, and not when off or without a pet", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false })
+  local mob = fake.spawn({ id = 9 })
+  engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet }), s, io)
+  eq(io.pet_attacks, 1, "asked once")
+  engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet, now = 100100 }), s, io)
+  eq(io.pet_attacks, 1, "not again for the same fight target")
+  local mob2 = fake.spawn({ id = 10 })
+  engine.tick(e, fake.world({ haters = { mob2 }, target = mob2, pet = pet, now = 100200 }), s, io)
+  eq(io.pet_attacks, 2, "asked for the next fight target")
+
+  local s2, e2, io2 = setup({ general = { pet_attack = false } })
+  engine.tick(e2, fake.world({ haters = { mob }, target = mob, pet = pet }), s2, io2)
+  eq(io2.pet_attacks, 0, "not asked with pet attack off")
+
+  local s3, e3, io3 = setup({})
+  engine.tick(e3, fake.world({ haters = { mob }, target = mob }), s3, io3)
+  eq(io3.pet_attacks, 0, "not asked without a pet")
 end)
 
 case("engine: a heal on yourself mid-fight targets you, casts, and goes back to the mob with attack", function()
@@ -250,7 +495,7 @@ case("engine: pause calls the pet back and turns off the attack Auto Combat star
   local pet = fake.spawn({ id = 2, npc = false })
   engine.tick(e, fake.world({ haters = { mob }, target = mob, pet = pet }), s, io)
   check(io.has("/attack on"), "attacking")
-  check(io.has("/pet attack"), "pet sent")
+  eq(io.pet_attacks, 1, "pet sent")
   io.clear()
   engine.pause(e, io)
   check(io.has("/pet back off"), "pet called back")
@@ -260,6 +505,35 @@ case("engine: pause calls the pet back and turns off the attack Auto Combat star
   engine.start(e2, io2)
   engine.pause(e2, io2)
   check(not io2.has("/pet back off") and not io2.has("/attack off"), "nothing to undo")
+  -- The pet's mob died: nothing to call it back from.
+  local s3, e3, io3 = setup({})
+  engine.start(e3, io3)
+  engine.tick(e3, fake.world({ haters = { mob }, target = mob, pet = pet }), s3, io3)
+  eq(io3.pet_attacks, 1, "pet sent")
+  local dead = fake.spawn({ id = 9, dead = true })
+  engine.tick(e3, fake.world({ spawns = { dead }, pet = pet, now = 100100 }), s3, io3)
+  io3.clear()
+  engine.pause(e3, io3)
+  check(not io3.has("/pet back off"), "not after the mob died")
+  -- A mob dropped alive (ignored) may still hold the pet: pause calls it back.
+  local s5, e5, io5 = setup({})
+  engine.start(e5, io5)
+  engine.tick(e5, fake.world({ haters = { mob }, target = mob, pet = pet }), s5, io5)
+  e5.ignore[9] = true
+  engine.tick(e5, fake.world({ haters = { mob }, spawns = { mob }, pet = pet, now = 100100 }), s5, io5)
+  eq(e5.fight_id, 0, "no longer fought")
+  io5.clear()
+  engine.pause(e5, io5)
+  check(io5.has("/pet back off"), "called back from a live mob")
+  -- io.pet_back_off, where given, is the call back (every pet on Triune).
+  local s4, e4, io4 = setup({})
+  local backed = 0
+  io4.pet_back_off = function() backed = backed + 1 end
+  engine.start(e4, io4)
+  engine.tick(e4, fake.world({ haters = { mob }, target = mob, pet = pet }), s4, io4)
+  engine.pause(e4, io4)
+  eq(backed, 1, "io.pet_back_off used")
+  check(not io4.has("/pet back off"), "not the plain line")
 end)
 
 case("engine: burn mode ends once the extended target list is clear after a fight", function()
@@ -468,4 +742,15 @@ case("engine: an NPC's pet on you is fought, even at zero percent", function()
   local pet = fake.spawn({ id = 30, name = "a gnoll's warder", npc = false, hp = 0 })
   engine.tick(e, fake.world({ haters = { pet } }), s, io)
   check(io.has("/target id 30"), "targets the pet on us")
+end)
+
+case("engine: a pet record from another zone is not kept for a reused mob number", function()
+  local s, e, io = setup({})
+  local pet = fake.spawn({ id = 2, npc = false, target_known = true, target_id = 0 })
+  local mob = fake.spawn({ id = 9 })
+  local function at(now, zone) return fake.world({ haters = { mob }, target = mob, pet = pet, now = now, zone = zone }) end
+  for now = 100000, 160000, 100 do engine.tick(e, at(now, "zonea"), s, io) end
+  eq(io.pet_attacks, 4, "the tries used up in the old zone")
+  engine.tick(e, at(160100, "zoneb"), s, io)
+  eq(io.pet_attacks, 5, "sent at once in the new zone")
 end)

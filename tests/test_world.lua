@@ -26,8 +26,19 @@ local function client(spawns, xtargets, target_id, me)
       Diseased = s.diseased, Cursed = s.cursed })
   end
   local mq = { TLO = {}, gettime = function() return state.now end }
+  -- Me.Pet from state.pet = { id, combat, target }: combat nil is a client without Pet.Combat and Pet.Target.
+  local pet = setmetatable({}, {
+    __call = function() if state.pet then return true end end,
+    __index = function(_, name)
+      local p = state.pet or {}
+      if name == "Target" then return value({ ID = p.target }, p.target ~= nil) end
+      if name == "ID" then return function() return p.id end end
+      if name == "Combat" then return function() return p.combat end end
+      return function() return nil end
+    end,
+  })
   mq.TLO.Me = value({ ID = 1, Name = "Tester", CleanName = "Tester", PctHPs = 100, PctMana = 100,
-    PctEndurance = 100, CurrentMana = 1000, Combat = true, CombatState = "COMBAT", Pet = absent,
+    PctEndurance = 100, CurrentMana = 1000, Combat = true, CombatState = "COMBAT", Pet = pet,
     Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed })
   mq.TLO.EverQuest = value({ GameState = "INGAME" })
   mq.TLO.Group = value({ Members = 0, MainAssist = absent })
@@ -98,6 +109,24 @@ case("world: zero percent stays on the hater list until death or despawn", funct
   eq(#world.read(settings.defaults()).haters, 0, "corpse leaves the hater list")
   engine.update_marks(e, { 10 }, world.alive, io)
   eq(e.force_id, 0, "corpse clears force even if extended target slot remains")
+end)
+
+case("world: the pet's target is read, and unknown on a client without Pet.Target", function()
+  local state, world = client({ { id = 9, hp = 100 }, { id = 50, hp = 100, kind = "Pet" } }, {}, 9)
+  eq(world.read(settings.defaults()).pet, nil, "no pet")
+  state.pet = { id = 50, combat = true, target = 9 }
+  local p = world.read(settings.defaults()).pet
+  eq(p.id, 50, "the pet")
+  eq(p.target_known, true, "its target can be read")
+  eq(p.target_id, 9, "what it attacks")
+  state.pet = { id = 50, combat = false }
+  p = world.read(settings.defaults()).pet
+  eq(p.target_known, true, "still known")
+  eq(p.target_id, 0, "nothing")
+  state.pet = { id = 50 }
+  p = world.read(settings.defaults()).pet
+  eq(p.target_known, false, "an older client: unknown")
+  eq(p.target_id, 0, "and no target id")
 end)
 
 case("world: a corpse is dead even where the client has no Spawn.Dead", function()

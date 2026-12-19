@@ -3,6 +3,9 @@
 --
 -- io = {
 --   cmd(line),                  a command line (/target id 5, /cast 3, /attack on, /stick ..., /nav ...)
+--   pet_attack(),               sends the pet at the fight target (the server's own order on Project Triune)
+--   pet_back_off(),             optional: calls the pets back (every pet on Project Triune); else /pet back off
+--   pet_retry_ms() -> ms,       optional: the first gap before the pet order goes again (longer on Project Triune)
 --   use(kind, name) -> bool,    a skill, combat ability or AA (hailstone.use_ability)
 --   delay(ms [, until_fn]),     waits inside the script's coroutine
 --   casting() -> bool,          the player is casting now (read fresh, after a delay)
@@ -21,6 +24,16 @@ local FACE_MS = 1000          -- how often a fight target is faced when not stic
 local ASSIST_MS = 1500        -- how often /assist asks again while there is nothing to fight
 local LOOK_MS = 1000          -- hunter: how often it looks for a mob
 local SIT_RETRY_MS = 3000     -- resting: how often /sit is sent again while the player is not sitting yet
+local PET_RETRY_MS = 3000     -- the first gap before the pet order goes again while the pet is not on the fight target
+local PET_TRIES = 4           -- ... and at most this many orders per pet and target; each gap is twice the one before
+local PET_GRACE_MS = 1500     -- a pet that was on the fight target counts as gone off it after this long (a pet focus
+                              -- change reads "no target" for a moment)
+local PET_DRIFT_MS = 5000     -- ... and is sent back at most this often (each order undoes a /pet back off or hold)
+local PET_DRIFT_ROUNDS = 3    -- ... and at most this many times per pet and target (stock EQEmu says "Attacking" on
+                              -- each order)
+-- How near the pet must be to the mob for its attack order: stock EQEmu takes it up to 150 (Pets:AttackCommandRange),
+-- NMS up to 200; a little less here, since the pet's place as the client knows it lags behind the server's.
+local PET_REACH = 140
 
 function M.new()
   return {
@@ -34,7 +47,9 @@ function M.new()
     stick_id = 0,        -- the spawn /stick was given
     nav = nil,           -- what /nav was sent to ("camp", "mob", "assist")
     sat = false,         -- Auto Combat sat the player down
-    pet_sent = {},       -- fight targets the pet was sent on
+    pet_sent = {},       -- fight target id -> { pet_id, zone, at, far, tries, rounds, confirmed, off_since,
+                         -- warned, gave_up, gave_up_noted, drift_noted }: the pet order on the current target only
+                         -- (see send_pet)
     memory = rules.new_memory(),
     last_action = { spells = -1e9, abilities = -1e9, items = -1e9 },
     last_face = -1e9,
@@ -73,7 +88,9 @@ function M.pause(e, io, why)
   e.running = false
   stop_moving(e, io)
   if e.attack_on then io.cmd('/attack off') end
-  if e.pet_out then io.cmd('/pet back off') end
+  if e.pet_out then
+    if io.pet_back_off then io.pet_back_off() else io.cmd('/pet back off') end
+  end
   e.attack_on, e.pet_out = false, false
   e.pet_sent = {}
   e.fight_id, e.engage_id, e.hunt, e.look_why = 0, 0, nil, nil
@@ -291,6 +308,100 @@ end
 
 -- ---------------------------------------------------------------- fighting
 
+local function distance(a, b)
+  local dx, dy, dz = (a.x or 0) - (b.x or 0), (a.y or 0) - (b.y or 0), (a.z or 0) - (b.z or 0)
+  return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+-- The pet order. The server takes it only when the pet is near enough to the target, measured from the pet: stock
+-- EQEmu drops it silently past 150 (Pets:AttackCommandRange), NMS refuses it past 200 with "too far away". So one
+-- order may not be enough.
+-- A client that reads the pet's target (Pet.Target, with Pet.Combat telling it is there): the order goes again until
+-- the pet is on the fight target, and never while it already is: after the retry gap, then twice as long each time, at
+-- most PET_TRIES orders. A pet that was on it and left it (pulled off, or a /pet back off) is sent back once it has
+-- been off for PET_GRACE_MS, at most every PET_DRIFT_MS and PET_DRIFT_ROUNDS times. An older client: once. Either
+-- way an order sent while the pet was too far goes again the moment it comes within reach, and not before. A new pet
+-- (resummoned, another spawn id) starts over. Never while the player feigns death (the order would put the player on
+-- the mob's hate list too), and never at a mezzed mob (the server refuses: "cannot wake"). A pet too far off, and one
+-- that never takes the order, are logged once per target.
+
+-- The gap after the given number of orders: the retry gap, then twice as long each time.
+local function pet_gap(io, tries)
+  local gap = io.pet_retry_ms and io.pet_retry_ms() or PET_RETRY_MS
+  return gap * 2 ^ (tries - 1)
+end
+
+-- Whether the order is due now. Pure: send_pet keeps the record up to date.
+local function pet_order_due(world, io, p, pet, far, on_it)
+  if on_it then return false end
+  if not p then return true end
+  -- The last order went while the pet was too far (the server dropped it or answered "too far away"); now it is near
+  -- (it caught up, or Summon Companion brought it): send it now rather than wait out the gap.
+  if p.far and not far then return true end
+  if far then return false end
+  if p.confirmed then
+    return p.rounds < PET_DRIFT_ROUNDS and world.now - p.off_since >= PET_GRACE_MS
+      and world.now - p.at >= PET_DRIFT_MS
+  end
+  if not pet.target_known or p.gave_up then return false end
+  return p.tries < PET_TRIES and world.now - p.at >= pet_gap(io, p.tries)
+end
+
+-- The record for this target, brought up to date with what the pet does now.
+local function pet_record(e, world, io, pet, f, on_it)
+  -- Only the current target's record is kept: one left from an earlier switch would hold the pet back on a return.
+  for id in pairs(e.pet_sent) do
+    if id ~= f.id then e.pet_sent[id] = nil end
+  end
+  local p = e.pet_sent[f.id]
+  -- Another pet, or another zone (spawn numbers start over in each): a fresh start.
+  if p and (p.pet_id ~= pet.id or p.zone ~= world.zone) then p = nil end
+  if not p then return nil end
+  if on_it then
+    p.confirmed, p.off_since = true, nil
+  elseif p.confirmed then
+    p.off_since = p.off_since or world.now
+  elseif pet.target_known and p.tries >= PET_TRIES and world.now - p.at >= pet_gap(io, p.tries) then
+    -- The last order had its whole gap and the pet is still not on it.
+    p.gave_up = true
+  end
+  return p
+end
+
+local function send_pet(e, world, s, io, f)
+  local pet = world.pet
+  if not (s.general.pet_attack and pet) then return end
+  if world.me.feigned or f.mezzed then return end
+  local far = distance(pet, f) > PET_REACH
+  local on_it = pet.target_known and pet.target_id == f.id
+  local p = pet_record(e, world, io, pet, f, on_it)
+  if pet_order_due(world, io, p, pet, far, on_it) then
+    io.pet_attack()
+    p = p or { pet_id = pet.id, zone = world.zone, tries = 0, rounds = 0 }
+    if p.confirmed then
+      -- Sent back after it left: a fresh round of tries.
+      p.confirmed, p.off_since, p.tries, p.gave_up = false, nil, 0, nil
+      p.rounds = p.rounds + 1
+    end
+    p.at, p.far, p.tries = world.now, far, p.tries + 1
+    e.pet_sent[f.id] = p
+    e.pet_out = true
+  end
+  if p and far and not on_it and not p.warned then
+    p.warned = true
+    note(e, "The pet is too far from " .. (f.name or "the mob") .. " to take the order", io)
+  end
+  if p and p.gave_up and not p.gave_up_noted then
+    p.gave_up_noted = true
+    note(e, "The pet does not take the order on " .. (f.name or "the mob") .. "; stopped sending it", io)
+  end
+  if p and p.confirmed and not on_it and p.rounds >= PET_DRIFT_ROUNDS and not p.drift_noted
+      and world.now - p.off_since >= PET_GRACE_MS then
+    p.drift_noted = true
+    note(e, "The pet keeps leaving " .. (f.name or "the mob") .. "; no longer sending it back", io)
+  end
+end
+
 local function fight(e, world, s, io, f)
   if f.id ~= e.fight_id then
     e.fight_id = f.id
@@ -329,11 +440,7 @@ local function fight(e, world, s, io, f)
     io.cmd('/attack on')
     e.attack_on = true
   end
-  if s.general.pet_attack and world.pet and not e.pet_sent[f.id] then
-    io.cmd('/pet attack')
-    e.pet_sent[f.id] = true
-    e.pet_out = true
-  end
+  send_pet(e, world, s, io, f)
   world.fighting = true
   fire_rows(e, world, s, io)
 end
@@ -352,6 +459,8 @@ local function fight_over(e, world, s, io)
     e.attack_on = false
   end
   e.pet_sent = {}
+  -- A dead mob leaves the pet nothing to be called back from; one dropped alive (ignored) may still hold it.
+  if not alive(f) then e.pet_out = false end
   local alive = {}
   for _, h in ipairs(world.haters) do alive[h.id] = true end
   rules.forget_targets(e.memory, alive)

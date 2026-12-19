@@ -13,7 +13,8 @@
 set -euo pipefail
 
 NAME=autocombat
-CAPS=read,commands,target,actions,move,packets,ui # README "For server owners"
+# The chat capability is for the Triune pet order through /say.
+CAPS=read,commands,target,actions,move,packets,ui,chat # README "For server owners"
 RELEASE_REPO=projecthailstone/hailstone-autocombat
 DESCRIPTION="A combat helper: Manual, Hunter and Assist modes with your own spell and ability rows."
 AUTHOR="Project Hailstone"
