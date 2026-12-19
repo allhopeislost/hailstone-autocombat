@@ -249,6 +249,33 @@ local function find_item(name, now)
   return found
 end
 
+-- A member of a top-level TLO, read without trusting it is there: nil when the TLO (its plugin) or the member is
+-- missing, or the member has no value.
+local function tlo_member(tlo_name, member)
+  local tlo = mq.TLO[tlo_name]
+  if tlo == nil then return nil end
+  local read = tlo[member]
+  if read == nil then return nil end
+  return read()
+end
+
+-- A boolean member: true or false as the client says, nil when unknown.
+local function tlo_bool(tlo_name, member)
+  local v = tlo_member(tlo_name, member)
+  if type(v) == "boolean" then return v end
+  return nil
+end
+
+-- The stick's state (MQ2MoveUtils' ${Stick}): whether a stick runs, whether it is within its distance, and the
+-- spawn id it keeps to (0 none). Each field is nil when unknown.
+local function stick_table()
+  return {
+    active = tlo_bool("Stick", "Active"),
+    stopped = tlo_bool("Stick", "Stopped"),
+    target = tonumber(tlo_member("Stick", "StickTarget")),
+  }
+end
+
 -- The snapshot. `settings` (repaired) says which assist; `allowed` which modes the server lets run.
 function M.read(settings, allowed, faction_lookup)
   local now = mq.gettime()
@@ -276,7 +303,12 @@ function M.read(settings, allowed, faction_lookup)
   w.group, w.assist = group_tables(settings)
   w.nav_active = mq.TLO.Navigation.Active() == true
   -- /stick pause and unpause (Hailstone 0.7.4-beta), which came with Stick.Stopped: a boolean there, nothing before.
-  w.can_hold = type(mq.TLO.Stick.Stopped()) == "boolean"
+  w.can_hold = type(tlo_member("Stick", "Stopped")) == "boolean"
+  -- Repositioning watches the stick and a stalled walk; without it these TLOs are not read at all.
+  if settings.general.reposition then
+    w.stick = stick_table()
+    w.move_stuck = tlo_bool("MoveUtils", "Stuck")
+  end
   w.zone = mq.TLO.Zone.ShortName() or ""
   function w.mob_con(id, name)
     return faction_lookup and faction_lookup(id, w.zone, w.now, name) or nil

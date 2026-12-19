@@ -43,15 +43,22 @@ local function client(spawns, xtargets, target_id, me)
     Class = value({ ID = me and me.class or 1 }),
     Casting = value({ Name = me and me.song, MyCastTime = me and me.song_ms }, me ~= nil and me.song ~= nil) })
   -- A client with /stick pause has Stick.Stopped (me.old_client: one without).
-  local stick = {}
-  if not (me and me.old_client) then stick.Stopped = false end
-  mq.TLO.Stick = value(stick)
   mq.TLO.EverQuest = value({ GameState = "INGAME" })
   mq.TLO.Group = value({ Members = 0, MainAssist = absent })
   mq.TLO.Navigation = value({ Active = false, MeshLoaded = true, MeshComplete = true, TilesBuilt = 1, TilesTotal = 1 })
   mq.TLO.Navigation.PathLength = function() return function() return 100 end end
   mq.TLO.Zone = value({ ShortName = "testzone" })
   mq.TLO.Target = { ID = function() return state.target_id end }
+  -- A plugin's TLO (Stick, MoveUtils) from state.plugin_tlos, each lookup counted in state.tlo_reads; absent unless set.
+  state.plugin_tlos, state.tlo_reads = {}, {}
+  -- A client with /stick pause has Stick.Stopped (me.old_client: one without).
+  local stick = {}
+  if not (me and me.old_client) then stick.Stopped = false end
+  state.plugin_tlos.Stick = value(stick)
+  setmetatable(mq.TLO, { __index = function(_, name)
+    state.tlo_reads[name] = (state.tlo_reads[name] or 0) + 1
+    return state.plugin_tlos[name]
+  end })
   mq.TLO.Spawn = function(query)
     local id = tonumber(query:match("^id (%d+)$"))
     local name = query:match("^pc =(.+)$")
@@ -237,4 +244,63 @@ case("world: a bard's song: its name and its own cast time", function()
   local o = other.read(settings.defaults())
   eq(o.me.bard, false, "not a bard")
   eq(o.me.casting_name, nil, "no song read")
+end)
+
+local function reposition_on()
+  local s = settings.defaults()
+  s.general.reposition = true
+  return s
+end
+
+case("world: with reposition on, the stick and a stalled walk are read", function()
+  local state, world = client({ { id = 9, hp = 100 } }, {}, 9)
+  state.plugin_tlos.Stick = value({ Active = true, Stopped = false, StickTarget = 9 })
+  state.plugin_tlos.MoveUtils = value({ Stuck = true })
+  local w = world.read(reposition_on())
+  eq(w.stick.active, true, "a stick runs")
+  eq(w.stick.stopped, false, "not yet within its distance")
+  eq(w.stick.target, 9, "the spawn it keeps to")
+  eq(w.move_stuck, true, "the walk has stalled")
+  state.plugin_tlos.Stick = value({ Active = false, Stopped = true, StickTarget = 0 })
+  state.plugin_tlos.MoveUtils = value({ Stuck = false })
+  w = world.read(reposition_on())
+  eq(w.stick.active, false, "no stick")
+  eq(w.stick.stopped, true, "the target within range")
+  eq(w.stick.target, 0, "no stick spawn")
+  eq(w.move_stuck, false, "the walk gains ground")
+end)
+
+case("world: with reposition on, a missing plugin TLO or member is unknown, not an error", function()
+  local state, world = client({}, {}, 0)
+  state.plugin_tlos.Stick = nil
+  local w = world.read(reposition_on())
+  check(w.stick ~= nil, "the stick table is there")
+  eq(w.stick.active, nil, "no Stick TLO: active unknown")
+  eq(w.stick.stopped, nil, "stopped unknown")
+  eq(w.stick.target, nil, "target unknown")
+  eq(w.move_stuck, nil, "no MoveUtils TLO: unknown")
+  state.plugin_tlos.Stick = value({ Active = true })
+  state.plugin_tlos.MoveUtils = value({ Stuck = nil })
+  w = world.read(reposition_on())
+  eq(w.stick.active, true, "the member there is read")
+  eq(w.stick.stopped, nil, "a member without a value is unknown")
+  eq(w.stick.target, nil, "and so is the id")
+  eq(w.move_stuck, nil, "Stuck without a value is unknown")
+end)
+
+case("world: with reposition off, the stick and MoveUtils are not read", function()
+  local state, world = client({}, {}, 0)
+  -- Stick.Stopped is read either way (whether /stick pause is there); Active and StickTarget only for reposition.
+  state.stick_member_reads = 0
+  local stick = value({ Active = true, Stopped = true, StickTarget = 9 })
+  state.plugin_tlos.Stick = setmetatable({}, { __index = function(_, name)
+    if name == "Active" or name == "StickTarget" then state.stick_member_reads = state.stick_member_reads + 1 end
+    return stick[name]
+  end })
+  state.plugin_tlos.MoveUtils = value({ Stuck = true })
+  local w = world.read(settings.defaults())
+  eq(w.stick, nil, "no stick state")
+  eq(w.move_stuck, nil, "no stuck state")
+  eq(state.stick_member_reads, 0, "the Stick's own members were not read")
+  eq(state.tlo_reads.MoveUtils, nil, "the MoveUtils TLO was not looked up")
 end)
