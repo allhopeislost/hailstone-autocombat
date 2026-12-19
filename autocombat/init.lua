@@ -19,9 +19,9 @@
 -- it dies) and Ignore (leave it alone while anything else is on the list) on each mob.
 --
 -- /autocombat [show | settings | on | off | toggle | burn [on|off] | force | ignore |
---             mode manual|hunter|assist | style full|partial | camp | status]
--- Settings are kept per server and character in scripts/config/autocombat/. A server may turn modes off in its
--- hailstone.cfg: [autocombat] manual = off, hunter = off, assist = off.
+--             mode manual|hunter|assist | style full|partial | camp | profile [name] | status]
+-- Settings are kept per server and character in scripts/config/autocombat/, as one or more profiles (lib/profiles). A
+-- server may turn modes off in its hailstone.cfg: [autocombat] manual = off, hunter = off, assist = off.
 local mq = require('mq')
 local hs = require('hailstone')
 local catalog = require('lib.catalog')
@@ -31,11 +31,13 @@ local world_mod = require('lib.world')
 local rules = require('lib.rules')
 local mobcon = require('lib.mobcon')
 local whitelist = require('lib.whitelist')
+local profiles = require('lib.profiles')
 
 local NAME = "autocombat"
 local TICK_MS = 100
 
-local S = settings_mod.defaults()   -- the settings in use
+local S = settings_mod.defaults()   -- the settings in use: the active profile's
+local store = profiles.load(nil, settings_mod.repair) -- the character's profiles (lib/profiles); S is the active one
 local rev = 1                       -- bumped on every change, so the window knows to read them again
 local dirty_at = nil                -- when an unsaved change was made
 local loaded_for = nil              -- the settings file loaded ("" before a character is in the world)
@@ -70,7 +72,8 @@ local function load_settings()
   local chunk = loadfile(path)
   local ok, t = false, nil
   if chunk then ok, t = pcall(chunk) end
-  S = settings_mod.repair(ok and t or nil)
+  store = profiles.load(ok and t or nil, settings_mod.repair)
+  S = profiles.current(store)
   rev = rev + 1
   spell_cache = nil
 end
@@ -80,9 +83,13 @@ local function changed()
   dirty_at = mq.gettime()
 end
 
+-- S is often replaced by a repaired copy: it goes back into the store before the store is used.
+local function sync() store.profiles[store.active] = S end
+
 local function save_if_due()
   if dirty_at and loaded_for and mq.gettime() - dirty_at > 1500 then
-    mq.pickle(loaded_for, S)
+    sync()
+    mq.pickle(loaded_for, profiles.save(store))
     dirty_at = nil
   end
 end
@@ -168,6 +175,36 @@ local function burn(on)
   if on == nil then on = not E.burn end
   engine.set_burn(E, on, act)
   say(E.burn and "burn on: the burn rows may fire until the extended target list is clear." or "burn off.")
+end
+
+-- ---------------------------------------------------------------- profiles
+
+-- What the window and /autocombat profile do with the profiles: "select", "create", "rename", "delete". Returns
+-- true, or nil and why not (said in chat for the command; the window shows it).
+local function profile_action(what, a, b, c)
+  load_settings()
+  if not loaded_for then return nil, "No character yet." end
+  sync()
+  local before = S
+  local ok, why
+  if what == "select" then ok, why = profiles.select(store, a)
+  elseif what == "create" then
+    ok, why = profiles.create(store, a, b, c, settings_mod.defaults, settings_mod.repair)
+  elseif what == "rename" then ok, why = profiles.rename(store, a, b)
+  elseif what == "delete" then ok, why = profiles.delete(store, a)
+  else return nil, "Unknown." end
+  if not ok then return nil, why end
+  S = profiles.current(store)
+  changed()
+  if S ~= before then -- another profile in use (not a rename, nor a delete of another one)
+    -- Other settings now: a hunt or a walk under the old ones starts again under the new.
+    if E.hunt and not E.hunt.pulled then E.hunt = nil end
+    if E.nav == "mob" or E.nav == "camp" then act.cmd('/nav stop') E.nav = nil end
+    E.consider, E.last_look = nil, -1e9
+    row_status = { spells = {}, abilities = {}, items = {} }
+    if E.running and allowed()[S.mode] == false then pause("this server does not allow " .. S.mode .. " mode") end
+  end
+  return true
 end
 
 local function set_camp()
@@ -295,6 +332,16 @@ hs.ui_function("state", function()
   }
 end)
 hs.ui_function("settings", function() load_settings() return S end)
+-- The profiles: { active, order = { names } }; and what the window does with them (profile_action).
+hs.ui_function("profiles", function()
+  load_settings()
+  return { active = store.active, order = store.order, max = profiles.MAX, name_max = profiles.NAME_MAX }
+end)
+-- (One value crosses to the window: true, or why not.)
+hs.ui_function("profile", function(what, a, b, c)
+  local ok, why = profile_action(what, a, b, c)
+  return ok == true or tostring(why or "That did not work.")
+end)
 hs.ui_function("catalog", function() return catalog end)
 hs.ui_function("spells", function(refresh) return spell_names(refresh) end)
 hs.ui_function("row_for_spell", function(name)
@@ -392,7 +439,8 @@ hs.menu("Auto Combat", "/autocombat show")
 
 -- ---------------------------------------------------------------- the command
 
-mq.bind('/autocombat', function(a, b)
+mq.bind('/autocombat', function(a, b, ...)
+  local rest = table.concat({ b or "", ... }, " ") -- a profile's name may have spaces
   a = (a or ""):lower()
   if a == "" or a == "show" then open = not open
   elseif a == "settings" or a == "setup" then settings_open = not settings_open
@@ -415,12 +463,26 @@ mq.bind('/autocombat', function(a, b)
     changed()
     if E.running and allowed()[S.mode] == false then pause("this server does not allow " .. S.mode .. " mode") end
     say(a .. " " .. v .. ".")
+  elseif a == "profile" then
+    load_settings()
+    b = rest:gsub("^%s+", ""):gsub("%s+$", "")
+    if b == "" then
+      return say("profile " .. store.active .. " (of " .. table.concat(store.order, ", ")
+        .. "); /autocombat profile <name> switches.")
+    end
+    local want
+    -- The command's words come one space apart: names are compared the same way.
+    local function squash(n) return (n:lower():gsub("%s+", " ")) end
+    for _, n in ipairs(store.order) do if squash(n) == squash(b) then want = n end end
+    if not want then return say("there is no profile " .. b .. ".") end
+    local ok, why = profile_action("select", want)
+    say(ok and ("profile " .. store.active .. ".") or (why or "that did not work."))
   elseif a == "status" then
     say((E.running and E.status or "paused") .. " (" .. S.mode .. (S.mode == "manual" and (", " .. S.style) or "")
       .. (E.burn and ", burning" or "") .. ")")
   else
     say("/autocombat [show | settings | on | off | toggle | burn [on|off] | force | ignore"
-      .. " | mode manual|hunter|assist | style full|partial | camp | status]")
+      .. " | mode manual|hunter|assist | style full|partial | camp | profile [name] | status]")
   end
 end)
 

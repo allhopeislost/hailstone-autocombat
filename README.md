@@ -170,6 +170,17 @@ needs the zone's navigation mesh, which Hailstone builds by itself.
 
 Settings are kept per server and character in `scripts/config/autocombat/`.
 
+### Profiles
+
+Each character can keep several profiles (say Solo, Group, Raid), each with its own settings on every page: the
+rows, Targeting, Hunter, Assist, Rest and General. Pick one at the top of the settings window's sidebar, or with the
+profile button in the compact window's title row (shown once there are two), or `/autocombat profile <name>`.
+Switching takes effect at once, also mid-fight. **+ New profile...** starts one from the default settings, or as a
+copy of another profile with the parts you tick (Settings, Spells, Abilities, Items); the copy is separate. Rename
+and Delete are in the same list; the last profile cannot be deleted. The settings you had before profiles become the
+profile Default. (An older Auto Combat cannot read a file with profiles: it starts from its defaults, and its first
+change overwrites the file, so every profile is lost. Do not go back to an older version.)
+
 ## Commands
 
 | Command | |
@@ -182,6 +193,7 @@ Settings are kept per server and character in `scripts/config/autocombat/`.
 | `/autocombat mode manual\|hunter\|assist` | change the mode |
 | `/autocombat style full\|partial` | change Manual's style |
 | `/autocombat camp` | set Hunter's camp where you stand |
+| `/autocombat profile [name]` | switch to a profile (no name: which one is in use) |
 | `/autocombat status` | what it is doing |
 
 When Hunter finds nothing, the status line says why: no NPCs, every NPC left out by the Targeting page, or the
