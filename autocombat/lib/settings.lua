@@ -28,6 +28,7 @@ function M.defaults()
       pet_attack = true,          -- send the pet on each new fight target
       hold_autoskill = true,      -- the Ability Book's autoskill waits while Auto Combat runs
       action_gap = 0.4,           -- seconds between two actions
+      song_rows_stop = false,     -- a bard: Spells rows may stop a repeating song (and a twist); off: they wait
     },
     targeting = {
       priority = "lowest_hp",

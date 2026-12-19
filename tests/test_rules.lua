@@ -246,3 +246,27 @@ case("engine: a shared-timer row the game refuses still gives up its turn", func
   eq(io.used[1], "skill:Backstab", "tried first")
   eq(io.used[2], "skill:Bash", "Bash next, although Backstab was refused")
 end)
+
+case("rules: a bard's repeating song blocks only its own row", function()
+  local r = rows({ { name = "Selo's Accelerando", target = "self", phase = "always" },
+    { name = "Chant of Battle", target = "self", phase = "always" } })
+  local w = fake.world({ spells = { ["Selo's Accelerando"] = { gem = 1, ready = true, range = 0 },
+    ["Chant of Battle"] = { gem = 2, ready = true, range = 0 } } })
+  w.me.song = "selo's accelerando"
+  local m = rules.new_memory()
+  eq(rules.blocker("spells", 1, r[1], w, m), "singing", "already sung")
+  eq(rules.blocker("spells", 2, r[2], w, m), "", "another song may go")
+end)
+
+case("rules: a bard's repeating song: clickies with a cast time wait too, instant ones do not", function()
+  local r = settings.repair({ items = { { name = "Wand", kind = "item", target = "self", phase = "always" },
+    { name = "Ring", kind = "item", target = "self", phase = "always" } } }).items
+  local w = fake.world({ items = { Wand = { slot = 23, cast_time = 1500, range = 0 },
+    Ring = { slot = 22, cast_time = 0, range = 0 } } })
+  w.me.song, w.me.song_waits = "selo's accelerando", true
+  local m = rules.new_memory()
+  eq(rules.blocker("items", 1, r[1], w, m), "singing", "a cast time would end the song")
+  eq(rules.blocker("items", 2, r[2], w, m), "", "an instant one goes")
+  w.me.song_waits = false
+  eq(rules.blocker("items", 1, r[1], w, m), "", "the setting on: it may")
+end)

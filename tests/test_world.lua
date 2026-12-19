@@ -28,7 +28,9 @@ local function client(spawns, xtargets, target_id, me)
   local mq = { TLO = {}, gettime = function() return state.now end }
   mq.TLO.Me = value({ ID = 1, Name = "Tester", CleanName = "Tester", PctHPs = 100, PctMana = 100,
     PctEndurance = 100, CurrentMana = 1000, Combat = true, CombatState = "COMBAT", Pet = absent,
-    Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed })
+    Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed,
+    Class = value({ ID = me and me.class or 1 }),
+    Casting = value({ Name = me and me.song, MyCastTime = me and me.song_ms }, me ~= nil and me.song ~= nil) })
   mq.TLO.EverQuest = value({ GameState = "INGAME" })
   mq.TLO.Group = value({ Members = 0, MainAssist = absent })
   mq.TLO.Navigation = value({ Active = false, MeshLoaded = true, MeshComplete = true, TilesBuilt = 1, TilesTotal = 1 })
@@ -178,4 +180,17 @@ case("world: poisoned, diseased and cursed from the client's spawn members, unkn
   eq(w.target.diseased, true, "target diseased")
   eq(w.target.poisoned, false, "target not poisoned")
   eq(w.spawn(11).poisoned, nil, "unknown without its buffs")
+end)
+
+case("world: a bard's song: its name and its own cast time", function()
+  local _, world = client({}, {}, 0, { class = 8, song = "Selo's Accelerando", song_ms = 3000 })
+  local w = world.read(settings.defaults())
+  eq(w.me.bard, true, "a bard")
+  eq(w.me.casting, true, "the client calls the song casting")
+  eq(w.me.casting_name, "Selo's Accelerando", "its name")
+  eq(w.me.casting_ms, 3000, "its cast time")
+  local _, other = client({}, {}, 0, {})
+  local o = other.read(settings.defaults())
+  eq(o.me.bard, false, "not a bard")
+  eq(o.me.casting_name, nil, "no song read")
 end)

@@ -1049,6 +1049,11 @@ local function generalPage(s)
   if v ~= nil then set("general.pet_attack", v) end
   v = check("Hold the Ability Book's autoskill while Auto Combat runs##achold", g.hold_autoskill)
   if v ~= nil then set("general.hold_autoskill", v) end
+  section("Bard", s)
+  v = check("Let spell rows stop my song##acsongstop", g.song_rows_stop)
+  if v ~= nil then set("general.song_rows_stop", v) end
+  tip("Off: while a song repeats (a melody, a twist), Spells rows and clickies with a cast time wait, so your " ..
+    "twist goes on. On: they may stop the song; a Spells row casts on its next try.")
   section("Pacing", s)
   field("Seconds between two actions", s)
   local gap = number("##acgap", g.action_gap, 60 * s, 0.1, 5)

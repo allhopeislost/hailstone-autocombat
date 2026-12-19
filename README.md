@@ -200,6 +200,13 @@ the zone's spawn list; Hunter then chooses another mob. Health conditions still 
 Pausing stops what Auto Combat started: its walking or sticking, the auto attack it turned on, and the pet it sent
 (`/pet back off`).
 
+**Bards:** a song repeats after its cast (a melody, a twist), and the client calls all of it casting. Auto Combat
+waits only for the song's own cast (its bar); after that Hunter, assist, abilities and instant clickies go on while
+the song repeats. A `/cast` would stop the song and the twist, and a clicky with a cast time ends the song too, so
+those rows wait meanwhile (they show "singing"). Tick **Let spell rows stop my song** (General page) to let them
+stop the song: a Spells row then stops it and casts on its next try; the song that repeats is never cast again. A
+camp pull with a spell stops the song first, then pulls. A singing bard does not sit to rest.
+
 Your own movement keys stop any walk or `/stick` it started. Auto Combat pauses by itself when you die, when your
 health falls below the mark you set on the Rest page, or when the server does not allow the mode.
 

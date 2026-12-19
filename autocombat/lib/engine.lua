@@ -21,6 +21,7 @@ local FACE_MS = 1000          -- how often a fight target is faced when not stic
 local ASSIST_MS = 1500        -- how often /assist asks again while there is nothing to fight
 local LOOK_MS = 1000          -- hunter: how often it looks for a mob
 local SIT_RETRY_MS = 3000     -- resting: how often /sit is sent again while the player is not sitting yet
+local SONG_SETTLE_MS = 500    -- a bard: after a song's own cast, this long before its repeats no longer count
 
 function M.new()
   return {
@@ -34,6 +35,7 @@ function M.new()
     stick_id = 0,        -- the spawn /stick was given
     nav = nil,           -- what /nav was sent to ("camp", "mob", "assist")
     sat = false,         -- Auto Combat sat the player down
+    song = nil,          -- a bard: { name (lower case), seen, ended } of the song being sung
     pet_sent = {},       -- fight targets the pet was sent on
     memory = rules.new_memory(),
     last_action = { spells = -1e9, abilities = -1e9, items = -1e9 },
@@ -165,6 +167,35 @@ function M.start(e, io)
   note(e, "Started", io)
 end
 
+-- ---------------------------------------------------------------- a bard's song
+
+-- A bard's song goes on repeating after its cast (a melody, a twist), and the client calls all of it casting. Only
+-- the song's own cast counts as casting: while its bar runs (Me.CastTimeLeft; an older client without it: the
+-- song's cast time from when it was first seen), and SONG_SETTLE_MS after. Then the bard is free (Hunter, assist,
+-- abilities, items), and world.me.song names the song that repeats (lower case). Spells rows wait while it repeats
+-- (lib/rules.lua, "singing"), so a twist goes on, unless general.song_rows_stop lets a row stop the song (fire).
+local function read_song(e, world, s)
+  local me = world.me
+  if not (me.bard and me.casting) then
+    e.song = nil
+    return
+  end
+  local name = (me.casting_name or ""):lower()
+  if not e.song or e.song.name ~= name then e.song = { name = name, seen = world.now } end
+  if me.cast_left then
+    if me.cast_left > 0 then -- its bar runs (again: sung anew under the same name)
+      e.song.ended = nil
+      return
+    end
+    e.song.ended = e.song.ended or world.now
+  else
+    e.song.ended = e.song.seen + (me.casting_ms or 0)
+  end
+  if world.now - e.song.ended < SONG_SETTLE_MS then return end
+  me.casting, me.song = false, name
+  me.song_waits = not s.general.song_rows_stop
+end
+
 -- ---------------------------------------------------------------- acting
 
 -- A cast, an ability or an item's click on `to` (a table from the snapshot with an id). A row for someone other than the fight
@@ -186,7 +217,12 @@ local function fire(e, list, i, row, to, world, io, s)
     io.delay(100)
   end
   local ok
-  if row.kind == "spell" then
+  if row.kind == "spell" and world.me.song then
+    -- A bard's song repeats: this /cast only stops it (and a twist); the row casts on a later tick. Not a cast yet.
+    io.cmd('/cast ' .. spell.gem)
+    note(e, "Stopped the song for " .. row.name, io)
+    ok = false
+  elseif row.kind == "spell" then
     io.cmd('/cast ' .. spell.gem)
     ok = true
     if retarget or (spell.cast_time or 0) > 0 then io.delay(1000, io.casting) end
@@ -363,7 +399,7 @@ local function below(pct, limit) return limit > 0 and (pct or 100) < limit end
 
 local function rest(e, world, s, io)
   local me, r = world.me, s.rest
-  if (me.haters or 0) > 0 or me.moving or me.casting then return false end
+  if (me.haters or 0) > 0 or me.moving or me.casting or me.song then return false end -- sitting would end a song
   local tired = below(me.hp, r.sit_hp) or below(me.mana, r.sit_mana) or below(me.endurance, r.sit_endurance)
   if me.sitting then
     if e.sat and (me.hp or 100) >= r.stand_hp and (me.mana or 100) >= r.stand_mana
@@ -484,7 +520,14 @@ local function hunt(e, world, s, io)
         end
         if e.nav then io.cmd('/nav stop') e.nav = nil end
         local ok
-        if h.pull_kind == "spell" then
+        if h.pull_kind == "spell" and world.me.song then
+          -- A bard's song repeats: this /cast only stops it; the pull goes on a later tick.
+          local sp = world.spell(h.pull_name)
+          if sp and sp.gem then
+            io.cmd('/cast ' .. sp.gem)
+            note(e, "Stopped the song to pull " .. (m.name or "?"), io)
+          end
+        elseif h.pull_kind == "spell" then
           local sp = world.spell(h.pull_name)
           if sp and sp.gem and sp.ready then
             io.cmd('/cast ' .. sp.gem)
@@ -610,6 +653,7 @@ end
 function M.tick(e, world, s, io)
   if not e.running then return end
   if not world.in_game then return end
+  read_song(e, world, s)
   local me = world.me
   if me.dead then return M.pause(e, io, "you died; paused") end
   if s.rest.stop_hp > 0 and (me.hp or 100) < s.rest.stop_hp then
