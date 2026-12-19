@@ -51,6 +51,7 @@ function M.world(opts)
     pet = opts.pet, group = opts.group, assist = opts.assist,
     nav_active = opts.nav_active or false,
     stick = opts.stick, move_stuck = opts.move_stuck,
+    reach = opts.reach,
     mesh = opts.mesh,
     zone = opts.zone or "testzone",
   }

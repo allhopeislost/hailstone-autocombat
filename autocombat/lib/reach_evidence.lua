@@ -64,4 +64,15 @@ function M.forget(ev, alive)
   keep_only(ev.told_far, alive)
 end
 
+-- The IDs a snapshot already holds as live: the mobs on me (w.haters) and my target. Evidence on any other spawn
+-- cannot matter for the fight target, so forget(ev, M.live_ids(w)) keeps only these.
+function M.live_ids(w)
+  local alive = {}
+  for _, s in ipairs(w and w.haters or {}) do
+    if valid_id(s.id) then alive[s.id] = true end
+  end
+  if w and valid_id(w.target_id) then alive[w.target_id] = true end
+  return alive
+end
+
 return M
