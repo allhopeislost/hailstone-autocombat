@@ -28,6 +28,17 @@ local function distance3d(me, f)
   return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+-- The player's 3D distance to a target as the engine and the watchdog measure it: its flat distance (Spawn.Distance,
+-- x/y only) with the height gap added, so a mob up or down a steep hill is not taken as near. Without a height for
+-- either side, the flat distance as it is; without a flat distance, nil.
+function M.distance(me, t)
+  local flat = t.distance
+  if not flat then return nil end
+  if not (me.z and t.z) then return flat end
+  local dz = t.z - me.z
+  return math.sqrt(flat * flat + dz * dz)
+end
+
 local function melee_range(f)
   return math.max(f.max_range or 0, M.MIN_MELEE_RANGE)
 end

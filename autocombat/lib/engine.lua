@@ -15,12 +15,9 @@ local rules = require('lib.rules')
 local targeting = require('lib.targeting')
 local mobcon = require('lib.mobcon')
 local whitelist = require('lib.whitelist')
-local reach_verdict = require('lib.reach_verdict')
-local reach_ladder = require('lib.reach_ladder')
+local watchdog = require('lib.reach')
 
 local M = {}
-
-local MS_PER_SECOND = 1000
 
 local SKIP_MS = 5 * 60 * 1000 -- a mob given up on is left this long
 local NO_PATH_MS = 20 * 1000  -- a mob with no path while the zone's mesh is still being built is tried again after this
@@ -45,35 +42,10 @@ local PET_REACH = 140
 local PET_STOP_SLACK = 20     -- pet hunt: a stopped player walks up again only this far past pet_stop
 local HOLD_GRACE_MS = 1500    -- a hold made for a cast stays at least this long, for a cast the server starts late
 local SONG_SETTLE_MS = 500    -- a bard: after a song's own cast, this long before its repeats no longer count
--- Auto attack goes on within the target's MaxRangeTo plus this slack (the server decides whether a swing lands).
-local ATTACK_SLACK = 10
-local MIN_MELEE_RANGE = 14    -- MaxRangeTo is never below this; used when the snapshot has none
 local MOB_NAV_DISTANCE = 10  -- how near the hunt's and pet hunt's walk up to a mob goes
--- Reach walk: a walk not yet seen running counts as ended only after this, so a snapshot read before the client
--- started it is not taken as an arrival.
-local REACH_WALK_START_MS = 1000
--- A mob the watchdog gave up on while other mobs are on the player is left this long (the others are fought first).
-local UNREACHABLE_MS = 30000
-
--- The reach watchdog's state (general.reposition), started over: the ladder, the closing-in track, the mob they
--- belong to, when the watchdog first saw that mob, whether it is moving the player now, its mesh walk (the mob
--- walked to, how near, when it was sent, whether the client was seen walking it), and the mob it last gave up on.
-local function reset_reach(e)
-  e.reach = reach_ladder.new()
-  e.reach_track = reach_verdict.new_track()
-  e.reach_id, e.reach_since, e.reach_busy = 0, nil, false
-  e.reach_walk, e.reach_walk_distance, e.reach_walk_at, e.reach_walk_seen = 0, nil, nil, false
-  e.reach_gave_up = 0
-end
-
--- The watchdog's marks across fight targets, forgotten: the mobs left for now as out of reach (id -> until, ms) and
--- the mobs it already told the player it cannot reach (id -> true).
-local function forget_unreachable(e)
-  e.unreachable, e.reach_told = {}, {}
-end
 
 function M.new()
-  local e = {
+  return {
     running = false,
     status = "Paused",
     fight_id = 0,        -- the mob being fought
@@ -104,10 +76,8 @@ function M.new()
     ignore = {},         -- id -> true: mobs the player ignored, until no other mob is on the extended target list
     last = "",           -- the last thing it did, for the window
     log = {},            -- the last few lines
+    reach = watchdog.new(), -- the reach watchdog's state and marks (lib/reach.lua)
   }
-  reset_reach(e)
-  forget_unreachable(e)
-  return e
 end
 
 local function note(e, text, io)
@@ -138,8 +108,7 @@ function M.change_profile(e, io)
   e.hunt, e.nav_mob, e.engage_id, e.engage_since = nil, nil, 0, nil
   e.consider, e.last_look, e.last_assist = nil, -1e9, -1e9
   e.skip = {}
-  reset_reach(e)
-  forget_unreachable(e)
+  watchdog.forget(e.reach)
 end
 
 -- Stand still to cast: while a cast with a cast time goes, Auto Combat's /stick and walk are held where they are
@@ -158,9 +127,7 @@ local function release(e, world, io)
   if not e.held or world.me.casting or world.now - e.held_at < HOLD_GRACE_MS then return end
   io.cmd('/stick unpause')
   e.held = false
-  -- The watchdog's walk round was held too: the client may still read it as stopped this tick, so it gets its start
-  -- allowance again before a stopped walk counts as an arrival.
-  if e.reach_walk ~= 0 then e.reach_walk_at, e.reach_walk_seen = world.now, false end
+  watchdog.walk_let_go(e.reach, world.now) -- the watchdog's walk round was held too
 end
 
 -- Stops what Auto Combat started: its walk or /stick, the auto attack it turned on, the pet it sent (/pet back off).
@@ -176,8 +143,7 @@ function M.pause(e, io, why)
   end
   e.attack_on, e.pet_out = false, false
   e.pet_sent = {}
-  reset_reach(e)
-  forget_unreachable(e)
+  watchdog.forget(e.reach)
   e.fight_id, e.engage_id, e.engage_since, e.hunt, e.look_why = 0, 0, nil, nil, nil
   e.consider = nil
   e.status = "Paused"
@@ -409,35 +375,13 @@ local function alive(spawn)
   return spawn ~= nil and not spawn.dead and not spawn.pc
 end
 
--- The mobs of `awake` the watchdog has not left as out of reach; all of them when that would leave none, so a fight
--- never stalls on a mob that is the only one left.
-local function reachable(e, awake)
+-- The mobs on the player that may be fought: alive, not a player's pet, not ignored.
+local function fightable(e, world)
   local out = {}
-  for _, x in ipairs(awake) do
-    if not e.unreachable[x.id] then out[#out + 1] = x end
+  for _, x in ipairs(world.haters) do
+    if alive(x) and not x.owned and not e.ignore[x.id] then out[#out + 1] = x end
   end
-  if #out == 0 then return awake end
   return out
-end
-
--- Drops the out-of-reach marks that are over: the time is up, or the mob is dead or gone. Keeps the table bounded.
-local function expire_unreachable(e, world)
-  for id, until_ms in pairs(e.unreachable) do
-    if until_ms <= world.now or not alive(world.spawn(id)) then e.unreachable[id] = nil end
-  end
-  for id in pairs(e.reach_told) do
-    if not alive(world.spawn(id)) then e.reach_told[id] = nil end
-  end
-end
-
--- Spawn numbers start over in each zone: the watchdog's state and its marks on the old zone's numbers are forgotten.
-local function reach_zone(e, world)
-  if e.reach_zone == world.zone then return end
-  if e.reach_zone ~= nil then
-    reset_reach(e)
-    forget_unreachable(e)
-  end
-  e.reach_zone = world.zone
 end
 
 -- The mob to fight now, or nil. Full and Hunter fight only what is on the extended target list (the mobs on me) and
@@ -472,11 +416,7 @@ local function fight_target(e, world, s, io)
     return nil
   end
   -- Full and hunter: the mobs on me, then the one Hunter chose to go after.
-  local awake = {}
-  for _, x in ipairs(world.haters) do
-    if alive(x) and not x.owned and not ignored[x.id] then awake[#awake + 1] = x end
-  end
-  local h = targeting.choose_hater(reachable(e, awake), e.fight_id, s.targeting.priority)
+  local h = targeting.choose_hater(watchdog.reachable(e.reach, fightable(e, world)), e.fight_id, s.targeting.priority)
   if h then return h end
   if e.engage_id ~= 0 and not ignored[e.engage_id] then
     local g = world.spawn(e.engage_id)
@@ -555,21 +495,6 @@ local function pet_record(e, world, io, pet, f, on_it)
   return p
 end
 
--- The player's 3D distance to a target: its flat distance (Spawn.Distance, x/y only) with the height gap added, so a
--- mob up or down a steep hill is not taken as near. Without a height for either side, the flat distance as it is.
-local function reach_distance(me, t)
-  local flat = t.distance
-  if not flat then return nil end
-  if not (me.z and t.z) then return flat end
-  local dz = t.z - me.z
-  return math.sqrt(flat * flat + dz * dz)
-end
-
-local function in_attack_range(me, t)
-  local d = reach_distance(me, t)
-  return d ~= nil and d <= (t.max_range or MIN_MELEE_RANGE) + ATTACK_SLACK
-end
-
 local function send_pet(e, world, s, io, f, force)
   local pet = world.pet
   if not ((s.general.pet_attack or force) and pet) then return end
@@ -637,187 +562,40 @@ end
 
 -- ---------------------------------------------------------------- the reach watchdog (general.reposition)
 
--- The verdict's reasons and the ladder's actions in plain words, for the log.
-local REACH_REASONS = {
-  sight = "not in sight",
-  far = "too far",
-  height = "too far above or below",
-  silent = "no swings land",
-}
-local REACH_DOING = {
-  restick = "sticking again",
-  closer = "moving closer",
-  flip = "trying the other side",
-  walk = "walking round over the mesh",
-  walk_done = "the walk is over, sticking again",
-  give_up = "giving up for now",
-}
--- The actions that send a /stick.
-local REACH_STICKS = { restick = true, closer = true, flip = true, walk_done = true }
-
--- The stick placement the watchdog found for this mob, so a stick sent again does not put the setting's one back.
-local function kept_fix(e, s, f)
-  if not s.general.reposition or e.reach_id ~= f.id then return nil end
-  return reach_ladder.fix(e.reach)
-end
-
--- Whether the watchdog works on fight target f: it is moving the player for it, or holds a fix for it. Auto attack
--- may then go on beyond the attack range, so the swings can tell whether the mob can be hit after all.
-local function reach_fixing(e, s, f)
-  if not s.general.reposition or e.reach_id ~= f.id then return false end
-  return e.reach_busy or reach_ladder.fix(e.reach) ~= nil
-end
-
--- Whether the watchdog's mesh walk to fight target f runs. A walk to another mob, or one the ladder no longer drives
--- (reposition or stick turned off, pet hunt turned on, Manual partial), is forgotten; fight() then stops the client's
--- walk.
-local function reach_walking(e, s, f)
-  local partial = s.mode == "manual" and s.style == "partial"
-  local driven = s.general.reposition and s.general.stick and not pet_hunting(s) and not partial
-  if e.reach_walk ~= 0 and (e.reach_walk ~= f.id or not driven) then
-    e.reach_walk, e.reach_busy = 0, false
-  end
-  return e.reach_walk == f.id
-end
-
--- The watchdog's walk to f is over: the client stopped walking (after it was seen walking, or once it had time to
--- start), or the player is within the close distance.
-local function reach_walk_arrived(e, world, s, f, d3)
-  if e.reach_walk ~= f.id then return false end
-  if d3 and d3 <= s.general.reposition_close then return true end
-  if world.nav_active then
-    e.reach_walk_seen = true
-    return false
-  end
-  return e.reach_walk_seen or world.now - e.reach_walk_at >= REACH_WALK_START_MS
-end
-
--- Starts the watchdog's mesh walk to f through the shared approach path.
-local function start_reach_walk(e, world, io, f, near)
-  walk_to_mob(e, io, f, near)
-  e.reach_walk, e.reach_walk_distance, e.reach_walk_at, e.reach_walk_seen = f.id, near, world.now, false
-end
-
--- Ends the watchdog's mesh walk to f: stops our walk if the client still walks it.
-local function end_reach_walk(e, world, io, f)
-  if e.nav == "mob" and e.nav_mob == f.id then
-    if world.nav_active then io.cmd('/nav stop') end
-    e.nav = nil
-  end
-  e.reach_walk, e.reach_walk_distance, e.reach_walk_at, e.reach_walk_seen = 0, nil, nil, false
-end
-
--- No other mob that is fought may take this one's place (the haters that are alive, not a player's pet, not ignored,
--- not left as out of reach themselves).
-local function only_hater(e, world, f)
-  for _, h in ipairs(world.haters) do
-    if h.id ~= f.id and alive(h) and not h.owned and not e.ignore[h.id] and not e.unreachable[h.id] then
-      return false
-    end
-  end
-  return true
-end
-
--- The verdict's and the ladder's inputs for fight target f: verdict cfg, verdict ctx, ladder cfg, ladder ctx.
-local function reach_inputs(e, world, s, f, partial, pet_hunt)
-  local me, g, stick = world.me, s.general, world.stick or {}
-  -- Our stick runs while we sent one and the client does not say it is off (unknown counts as running).
-  local our_stick = e.stick_id ~= 0 and stick.active ~= false
-  local d3 = reach_distance(me, f)
-  local verdict_ctx = {
-    fight_since = e.reach_since,
-    melee = g.attack == true,
-    closing = reach_verdict.closing(e.reach_track, f.id, d3, world.now, world.move_stuck),
-  }
-  local ladder_cfg = { after_ms = g.reposition_after * MS_PER_SECOND, close = g.reposition_close, behind = g.behind }
-  local ladder_ctx = {
-    fight_id = f.id,
-    assist = s.mode == "assist",
-    partial = partial,
-    pet_hunt = pet_hunt,
-    stick_on = g.stick == true,
-    manual_move = me.moving == true and not our_stick and e.nav == nil,
-    stick_active = stick.active,
-    stick_target = stick.target,
-    move_stuck = world.move_stuck == true,
-    distance = d3,
-    walk_arrived = reach_walk_arrived(e, world, s, f, d3),
-    only_hater = only_hater(e, world, f),
-    forced = e.force_id == f.id,
-  }
-  return { stick_distance = g.stick_distance }, verdict_ctx, ladder_cfg, ladder_ctx
-end
-
--- What a give-up on fight target f means. A forced mob, Assist's mob and the only mob on the player are never dropped:
--- the ladder's rounds go on and the status reports it. Hunter's mob that never came onto the list is skipped like a
--- hunt given up on; with other mobs on the player, this one is left for UNREACHABLE_MS. The player hears it once per
--- mob. Auto Combat never pauses for it.
-local function reach_give_up(e, world, s, io, f, reason)
-  e.reach_gave_up = f.id
-  if not e.reach_told[f.id] then
-    e.reach_told[f.id] = true
-    io.say(string.format("Auto Combat: Cannot reach %s (%s)", f.name or "?", REACH_REASONS[reason] or reason))
-  end
-  if e.force_id == f.id or s.mode == "assist" then return end
-  if s.mode == "hunter" and f.id == e.engage_id and not hater_ids(world)[f.id] then
+-- A give-up on fight target f, as lib/reach.lua judged it: the player hears it once per mob; Hunter's mob that never
+-- came onto the list is skipped like a hunt given up on; a mob left for now while others are on the player is logged.
+local function reach_given_up(e, world, io, f, act)
+  local name = f.name or "?"
+  if act.tell then io.say(string.format("Auto Combat: Cannot reach %s (%s)", name, watchdog.words(act.reason))) end
+  if act.skip then
     e.skip[f.id] = world.now + SKIP_MS
     e.engage_id, e.engage_since = 0, nil
-    note(e, "Skipping " .. (f.name or "?") .. " for now: it cannot be reached", io)
-    return
+    note(e, "Skipping " .. name .. " for now: it cannot be reached", io)
+  elseif act.left then
+    note(e, "Leaving " .. name .. " for now: the other mobs first", io)
   end
-  if only_hater(e, world, f) then return end
-  e.unreachable[f.id] = world.now + UNREACHABLE_MS
-  note(e, "Leaving " .. (f.name or "?") .. " for now: the other mobs first", io)
 end
 
--- Carries out one ladder action: a stick for the stick rungs, a mesh walk for "walk", one log line for each.
-local function apply_reach(e, world, s, io, f, act)
+-- One watchdog tick on fight target f: lib/reach.lua decides, this carries the action out with one log line.
+local function watch_reach(e, world, s, io, f, partial, pet_hunt)
+  local act, status = watchdog.watch(e.reach, world, s, f, { partial = partial, pet_hunt = pet_hunt,
+    standing = upright(world.me), stick_sent = e.stick_id ~= 0, walk_sent = e.nav ~= nil, forced = e.force_id == f.id,
+    hunted = f.id == e.engage_id and not hater_ids(world)[f.id], fought = fightable(e, world) })
+  if status then e.status = status end
   if not act then return end
-  note(e, string.format("Cannot hit %s (%s): %s", f.name or "?", REACH_REASONS[act.reason] or act.reason,
-    REACH_DOING[act.kind] or act.kind), io)
-  if act.kind == "walk_done" then end_reach_walk(e, world, io, f) end
+  note(e, watchdog.describe(act, f), io)
+  if act.kind == "walk_done" and e.nav == "mob" and e.nav_mob == f.id then
+    if world.nav_active then io.cmd('/nav stop') end -- the client may still walk it
+    e.nav = nil
+  end
   if act.kind == "walk" then
-    start_reach_walk(e, world, io, f, act.distance)
-    e.reach_busy = true
-  elseif REACH_STICKS[act.kind] then
+    walk_to_mob(e, io, f, act.distance)
+  elseif watchdog.STICKS[act.kind] then
     io.cmd(stick_words(s, f, { distance = act.distance, behind = act.behind }))
     e.stick_id = f.id
-    e.reach_busy = true
   elseif act.kind == "give_up" then
-    e.reach_busy = false -- nothing moves the player any more this round
-    reach_give_up(e, world, s, io, f, act.reason)
+    reach_given_up(e, world, io, f, act)
   end
-end
-
--- The status line while the watchdog has something to say about fight target f: moving the player, given up on it,
--- or (Manual partial, which never moves) why it cannot hit it.
-local function reach_status(e, f, verdict, partial)
-  local name = f.name or "?"
-  if e.reach_busy then
-    e.status = "Fighting " .. name .. " (repositioning)"
-  elseif e.reach_gave_up == f.id then
-    e.status = "Cannot reach " .. name
-  elseif partial and REACH_REASONS[verdict] then
-    e.status = "Fighting " .. name .. " (" .. REACH_REASONS[verdict] .. ")"
-  end
-end
-
--- One watchdog tick on fight target f: judge whether it can be hit, and take the ladder's next step.
-local function watch_reach(e, world, s, io, f, partial, pet_hunt)
-  if e.reach_id ~= f.id then
-    reset_reach(e)
-    e.reach_id, e.reach_since = f.id, world.now
-  end
-  -- Not standing, the player cannot swing: the time down is not judged, and the grace and the silent swings count
-  -- from when the player stands again.
-  if not upright(world.me) then e.reach_since = world.now end
-  local verdict_cfg, verdict_ctx, ladder_cfg, ladder_ctx = reach_inputs(e, world, s, f, partial, pet_hunt)
-  local verdict = reach_verdict.assess(world.me, f, world.reach, world.now, verdict_cfg, verdict_ctx)
-  -- A walk round runs to its end whatever the verdict says; it still moves the player.
-  if verdict == "ok" and e.reach_walk ~= f.id then e.reach_busy = false end
-  if verdict == "ok" then e.reach_gave_up = 0 end
-  apply_reach(e, world, s, io, f, reach_ladder.step(e.reach, verdict, world.now, ladder_cfg, ladder_ctx))
-  reach_status(e, f, verdict, partial)
 end
 
 local function fight(e, world, s, io, f)
@@ -831,23 +609,25 @@ local function fight(e, world, s, io, f)
   -- Pet hunt: a fight can start before the player is near (the mob turns on the pet first). Walk on until it is within
   -- pet_stop and in sight; a stopped player walks again only past pet_stop + PET_STOP_SLACK, so a mob moving about does
   -- not toggle it.
+  local partial = s.mode == "manual" and s.style == "partial"
+  local pet_hunt = pet_hunting(s)
   local pet_approach = false
-  if pet_hunting(s) then
+  if pet_hunt then
     local limit = e.nav == "mob" and s.hunter.pet_stop or s.hunter.pet_stop + PET_STOP_SLACK
     pet_approach = (f.distance or 999) > limit or f.los == false
   end
   -- The watchdog's walk round shares this path: it keeps its walk from being stopped below. Pet hunt keeps a walk of
   -- ours to this mob (the hunt's or the pull's) as it is, and takes over only the watchdog's at its own distance.
-  local reach_walk_left = e.reach_walk == f.id
-  local walking = reach_walking(e, s, f)
+  local reach_walk_left = watchdog.walks_to(e.reach, f.id)
+  local walk = watchdog.walk(e.reach, s, f.id, pet_hunt)
   if pet_approach then
     if e.nav ~= "mob" or e.nav_mob ~= f.id or reach_walk_left then
       if e.nav then io.cmd('/nav stop') end
       io.cmd('/nav id ' .. f.id .. ' distance=' .. MOB_NAV_DISTANCE)
       e.nav, e.nav_mob, e.nav_near = "mob", f.id, MOB_NAV_DISTANCE
     end
-  elseif walking then
-    walk_to_mob(e, io, f, e.reach_walk_distance)
+  elseif walk then
+    walk_to_mob(e, io, f, walk.distance)
   elseif e.nav then
     io.cmd('/nav stop')
     e.nav = nil
@@ -861,12 +641,10 @@ local function fight(e, world, s, io, f)
   local t = world.target
   stand_up(e, world, io)
   if not upright(world.me) then e.status = "Fighting " .. (f.name or "?") .. " (not standing)" end
-  local partial = s.mode == "manual" and s.style == "partial"
-  local pet_hunt = pet_hunting(s)
   if s.general.stick and not partial and not pet_hunt then
     -- A stick would end the watchdog's walk: it sticks again itself when the walk is over.
-    if e.stick_id ~= f.id and not e.held and not walking then
-      io.cmd(stick_words(s, f, kept_fix(e, s, f)))
+    if e.stick_id ~= f.id and not e.held and not walk then
+      io.cmd(stick_words(s, f, watchdog.fix(e.reach, s, f.id)))
       e.stick_id = f.id
     end
   elseif world.now - e.last_face >= FACE_MS and not world.me.moving and not world.me.casting then
@@ -875,7 +653,7 @@ local function fight(e, world, s, io, f)
   end
   -- A stick started while a cast goes: held at once.
   if world.me.casting then hold(e, world, s, io) end
-  if s.general.attack and not world.me.combat and (in_attack_range(world.me, t) or reach_fixing(e, s, f)) then
+  if s.general.attack and not world.me.combat and watchdog.may_attack(e.reach, s, world.me, t) then
     attack_on(e, world, io)
   end
   -- Not while the stick is held for a cast: a /stick now would undo the hold.
@@ -888,7 +666,7 @@ local function fight(e, world, s, io, f)
     return
   end
   -- The watchdog's walk round (started or still running): the rows wait the same way.
-  if reach_walking(e, s, f) then return end
+  if watchdog.walk(e.reach, s, f.id, pet_hunt) then return end
   fire_rows(e, world, s, io)
 end
 
@@ -898,7 +676,7 @@ local function fight_over(e, world, s, io)
   note(e, (f and f.name or "The mob") .. (alive(f) and " is no longer fought" or " is dead"), io)
   local fought = e.fight_id
   e.fight_id = 0
-  reset_reach(e)
+  watchdog.reset(e.reach)
   if e.nav == "mob" and e.nav_mob == fought then
     -- Pet hunt: still walking up to the mob that is gone now.
     io.cmd('/nav stop')
@@ -1234,8 +1012,8 @@ function M.tick(e, world, s, io)
   if pet_hunting(s) and not world.pet and e.engage_since then
     e.engage_id, e.engage_since = 0, nil
   end
-  reach_zone(e, world)
-  expire_unreachable(e, world)
+  watchdog.zone(e.reach, world.zone)
+  watchdog.expire(e.reach, world.now, function(id) return alive(world.spawn(id)) end)
   local f = fight_target(e, world, s, io)
   if f then return fight(e, world, s, io, f) end
   fight_over(e, world, s, io)

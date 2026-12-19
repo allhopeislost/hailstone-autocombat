@@ -507,7 +507,7 @@ hs.ui_function("state", function()
     xtargets = xt_list,
     force_id = E.force_id,
     ignored = id_list(E.ignore),
-    unreachable = id_list(E.unreachable),
+    unreachable = id_list(E.reach.unreachable),
     fight_id = E.running and E.fight_id or 0,
     mode = S.mode,
     style = S.style,

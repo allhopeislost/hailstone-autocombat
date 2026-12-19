@@ -1239,6 +1239,7 @@ end)
 -- ---------------------------------------------------------------- the reach watchdog (general.reposition)
 
 local reach_ladder = require('lib.reach_ladder')
+local watchdog = require('lib.reach')
 
 local REACH_TICK_MS = 500      -- the tests tick the watchdog this often
 local REACH_AFTER_MS = 4000    -- general.reposition_after (4 s) in ms
@@ -1302,15 +1303,15 @@ local function reach_fixed()
   check(io.has("/stick id 9 3"), "stepped closer")
   w.reach = { known = true, swing = {}, told_far = {} }
   run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
-  eq(reach_ladder.fix(e.reach) and reach_ladder.fix(e.reach).distance, 3, "the closer stick is kept")
+  eq(reach_ladder.fix(e.reach.ladder) and reach_ladder.fix(e.reach.ladder).distance, 3, "the closer stick is kept")
   io.clear()
   return s, e, io, w, mob
 end
 
 local function check_reach_clean(e, what)
-  eq(reach_ladder.fix(e.reach), nil, what .. ": no kept fix")
-  eq(e.reach.round, 0, what .. ": no round used")
-  eq(e.reach_busy, false, what .. ": not repositioning")
+  eq(reach_ladder.fix(e.reach.ladder), nil, what .. ": no kept fix")
+  eq(e.reach.ladder.round, 0, what .. ": no round used")
+  eq(e.reach.busy, false, what .. ": not repositioning")
 end
 
 case("engine: reposition off, a mob out of sight for a minute: no extra command", function()
@@ -1395,8 +1396,8 @@ case("engine: reposition, a walk round ends as soon as the player is within the 
 end)
 
 -- The client never reports the walk running (no path, or the snapshot lags): it counts as over this long after it was
--- sent (engine.lua's REACH_WALK_START_MS).
-local REACH_WALK_START_MS = 1000
+-- sent (lib/reach.lua's WALK_START_MS).
+local REACH_WALK_START_MS = watchdog.WALK_START_MS
 
 case("engine: reposition, a walk round never seen running ends after its start allowance with one stick", function()
   local s, e, io, w = reach_corner_walk(nil, true)
@@ -1416,7 +1417,7 @@ local function check_walk_dropped(what, given, change)
   run_for(e, w, s, io, REACH_TICK_MS)
   check(io.has("/nav stop"), what .. ": the walk stops")
   eq(e.nav, nil, what .. ": no walk of ours")
-  eq(e.reach_walk, 0, what .. ": the walk is forgotten")
+  eq(e.reach.walk, nil, what .. ": the walk is forgotten")
   run_for(e, w, s, io, REACH_TICK_MS)
   check(io.has("/cast 1"), what .. ": the rows fire again")
 end
@@ -1435,7 +1436,7 @@ case("engine: a walk round stops when stick or reposition goes off, pet hunt com
   s.hunter.pet_hunt = true
   run_for(e, w, s, io, REACH_TICK_MS)
   eq(table.concat(sticks(io), ", "), "/nav stop, /nav id 9 distance=10", "pet hunt walks on at 10")
-  eq(e.reach_walk, 0, "the watchdog's walk is forgotten")
+  eq(e.reach.walk, nil, "the watchdog's walk is forgotten")
 end)
 
 case("engine: reposition, a mob far beyond stick range: the walk over the mesh comes first", function()
@@ -1461,7 +1462,7 @@ case("engine: a walk round ends on a new fight target, the mob's death, a pause 
   w.target, w.target_id = other, 12
   run_for(e, w, s, io, REACH_TICK_MS)
   stopped(e, io, "new target")
-  eq(e.reach_walk, 0, "new target: the walk is forgotten")
+  eq(e.reach.walk, nil, "new target: the walk is forgotten")
   check(io.has("/stick id 12"), "new target: the normal stick")
 
   -- A tick on another mob that only targets it, then back to the first (the other died): the old walk stays over.
@@ -1489,12 +1490,12 @@ case("engine: a walk round ends on a new fight target, the mob's death, a pause 
   s, e, io, w = reach_corner_walk()
   engine.pause(e, io, "test")
   stopped(e, io, "pause")
-  eq(e.reach_walk, 0, "pause: the walk is forgotten")
+  eq(e.reach.walk, nil, "pause: the walk is forgotten")
 
   s, e, io, w = reach_corner_walk()
   engine.change_profile(e, io)
   stopped(e, io, "profile switch")
-  eq(e.reach_walk, 0, "profile switch: the walk is forgotten")
+  eq(e.reach.walk, nil, "profile switch: the walk is forgotten")
   io.clear()
   run_for(e, w, s, io, REACH_TICK_MS)
   check(not io.has("/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE), "profile switch: no walk again")
@@ -1596,8 +1597,8 @@ case("engine: reposition, a cold start on a steep hill: closer after the wait, t
   w.me.combat = true
   w.reach = { known = true, swing = {}, told_far = {} }
   run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
-  eq(reach_ladder.fix(e.reach) and reach_ladder.fix(e.reach).distance, 3, "the closer stick is kept")
-  eq(e.reach_busy, false, "no longer repositioning")
+  eq(reach_ladder.fix(e.reach.ladder) and reach_ladder.fix(e.reach.ladder).distance, 3, "the closer stick is kept")
+  eq(e.reach.busy, false, "no longer repositioning")
   w.me.combat = false
   io.clear()
   run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
@@ -1664,7 +1665,7 @@ case("engine: pause, a profile switch and the mob's death start the watchdog ove
   local s, e, io = reach_fixed()
   engine.pause(e, io, "test")
   check_reach_clean(e, "pause")
-  eq(e.reach_id, 0, "pause: no mob")
+  eq(e.reach.id, 0, "pause: no mob")
 
   local s3, e3, io3, w3 = reach_fixed()
   engine.change_profile(e3, io3)
@@ -1681,7 +1682,7 @@ case("engine: pause, a profile switch and the mob's death start the watchdog ove
   w4.now = w4.now + REACH_TICK_MS
   engine.tick(e4, w4, s4, io4)
   check_reach_clean(e4, "death")
-  eq(e4.reach_id, 0, "death: no mob")
+  eq(e4.reach.id, 0, "death: no mob")
 end)
 
 case("engine: reposition sends nothing while the stick is held for a cast", function()
@@ -1713,7 +1714,7 @@ case("engine: a walk round held for a cast goes on after the cast; the rows wait
   check(not io.has("/stick id 9 3") and not io.has("/nav stop"), "no early end of the walk: "
     .. table.concat(sticks(io), ", "))
   check(not logged(e, "the walk is over"), "the walk is not over")
-  eq(e.reach_walk, 9, "still walking round")
+  check(watchdog.walks_to(e.reach, 9), "still walking round")
   -- The walk runs again: the rows keep waiting.
   w.nav_active = true
   io.clear()
@@ -1746,7 +1747,7 @@ end)
 
 -- ---------------------------------------------------------------- the reach watchdog gives up
 
-local UNREACHABLE_MS = 30000 -- engine.lua: how long a mob given up on is left while others are on the player
+local UNREACHABLE_MS = watchdog.UNREACHABLE_MS -- how long a mob given up on is left while others are on the player
 local REACH_GIVE_UP_MS = 3 * REACH_LONG_MS -- room for every round the ladder has
 
 local function gave_up(e, w, s, io)
@@ -1768,7 +1769,7 @@ case("engine: reposition gives up with another mob on the player: that one next,
   local s, e, io, w, mob, rat = reach_two()
   check(gave_up(e, w, s, io), "gives up")
   eq(table.concat(io.said, ", "), "Auto Combat: Cannot reach a gnoll (not in sight)", "tells the player once")
-  check(e.unreachable[9], "the gnoll is left for now")
+  check(e.reach.unreachable[9], "the gnoll is left for now")
   run_for(e, w, s, io, REACH_TICK_MS)
   eq(e.fight_id, 12, "fights the rat next")
   check(io.has("/target id 12"), "targets the rat")
@@ -1787,7 +1788,7 @@ case("engine: reposition gives up with another mob on the player: that one next,
   run_for(e, w, s, io, REACH_TICK_MS)
   eq(e.fight_id, 12, "a mezzed rat still beats the gnoll left for now")
   run_for(e, w, s, io, UNREACHABLE_MS)
-  eq(e.unreachable[9], nil, "the mark is over")
+  eq(e.reach.unreachable[9], nil, "the mark is over")
   eq(e.fight_id, 9, "the gnoll is chosen again")
   eq(#io.said, 1, "told once per mob, not again on its new fight")
 end)
@@ -1796,10 +1797,10 @@ case("engine: reposition gives up on the only mob: fights on, says it once, stop
   local s, e, io, w = reach_fight(nil, { los = false })
   check(gave_up(e, w, s, io), "gives up")
   eq(e.fight_id, 9, "still fights it")
-  eq(next(e.unreachable), nil, "not left: nothing else to fight")
+  eq(next(e.reach.unreachable), nil, "not left: nothing else to fight")
   eq(e.status, "Cannot reach a gnoll", "the status")
   run_for(e, w, s, io, REACH_GIVE_UP_MS)
-  eq(e.reach.state, "done", "every round used")
+  eq(e.reach.ladder.state, "done", "every round used")
   eq(#io.said, 1, "said once over all the rounds")
   eq(e.running, true, "never pauses by itself")
   io.clear()
@@ -1818,7 +1819,7 @@ case("engine: reposition gives up in Hunter on the mob it walked to: skipped, en
   check(gave_up(e, w, s, io), "gives up")
   eq(e.engage_id, 0, "engage cleared")
   check(e.skip[9] and e.skip[9] > w.now, "skipped for now")
-  eq(next(e.unreachable), nil, "not marked unreachable")
+  eq(next(e.reach.unreachable), nil, "not marked unreachable")
   run_for(e, w, s, io, REACH_TICK_MS)
   eq(e.fight_id, 0, "no longer fought")
 end)
@@ -1830,7 +1831,7 @@ case("engine: reposition never drops a forced mob or Assist's mob", function()
   eq(e.status, "Cannot reach a gnoll", "forced: the status")
   run_for(e, w, s, io, REACH_LONG_MS)
   eq(e.fight_id, 9, "forced: still the gnoll")
-  eq(next(e.unreachable), nil, "forced: not left")
+  eq(next(e.reach.unreachable), nil, "forced: not left")
 
   local assist = fake.spawn({ id = 3, name = "Tank", npc = false })
   s, e, io, w = reach_fight({ mode = "assist" }, { los = false, hp = 40 }, { assist = assist })
@@ -1840,7 +1841,7 @@ case("engine: reposition never drops a forced mob or Assist's mob", function()
   check(gave_up(e, w, s, io), "assist: gives up")
   run_for(e, w, s, io, REACH_LONG_MS)
   eq(e.fight_id, 9, "assist: still the gnoll")
-  eq(next(e.unreachable), nil, "assist: not left")
+  eq(next(e.reach.unreachable), nil, "assist: not left")
 end)
 
 case("engine: Manual partial never moves; the status says why it cannot hit", function()
@@ -1855,46 +1856,46 @@ case("engine: the unreachable marks go on a pause, a zone, a profile switch and 
   local function marked()
     local s, e, io, w, _, rat = reach_two()
     check(gave_up(e, w, s, io), "gives up")
-    check(e.unreachable[9] and e.reach_told[9], "marked and told")
+    check(e.reach.unreachable[9] and e.reach.told[9], "marked and told")
     return s, e, io, w, rat
   end
   local s, e, io, w = marked()
   engine.pause(e, io, "test")
-  eq(next(e.unreachable), nil, "pause: no marks")
-  eq(next(e.reach_told), nil, "pause: nothing told")
+  eq(next(e.reach.unreachable), nil, "pause: no marks")
+  eq(next(e.reach.told), nil, "pause: nothing told")
 
   s, e, io, w = marked()
   w.zone = "otherzone"
   run_for(e, w, s, io, REACH_TICK_MS)
-  eq(next(e.unreachable), nil, "zone: no marks")
+  eq(next(e.reach.unreachable), nil, "zone: no marks")
 
   s, e, io, w = marked()
   engine.change_profile(e, io)
-  eq(next(e.unreachable), nil, "profile switch: no marks")
-  eq(next(e.reach_told), nil, "profile switch: nothing told")
+  eq(next(e.reach.unreachable), nil, "profile switch: no marks")
+  eq(next(e.reach.told), nil, "profile switch: nothing told")
 
   s, e, io, w = marked()
   w.haters[1].dead = true
   run_for(e, w, s, io, REACH_TICK_MS)
-  eq(next(e.unreachable), nil, "death: the mark is dropped")
-  eq(next(e.reach_told), nil, "death: the told mark is dropped")
+  eq(next(e.reach.unreachable), nil, "death: the mark is dropped")
+  eq(next(e.reach.told), nil, "death: the told mark is dropped")
 
-  eq(next(engine.new().unreachable), nil, "a new engine starts clean")
+  eq(next(engine.new().reach.unreachable), nil, "a new engine starts clean")
 end)
 
 case("engine: a zone change forgets the watchdog's state and marks, and stops its walk", function()
   local s, e, io, w = reach_corner_walk()
   -- Marks on a mob that is alive (they would stay in the old zone until their time is up).
-  e.unreachable[9], e.reach_told[9] = w.now + UNREACHABLE_MS, true
+  e.reach.unreachable[9], e.reach.told[9] = w.now + UNREACHABLE_MS, true
   w.zone = "otherzone"
   run_for(e, w, s, io, REACH_TICK_MS)
   check(io.has("/nav stop"), "the walk round stops")
   eq(e.nav, nil, "no walk of ours")
-  eq(e.reach_walk, 0, "the walk is forgotten")
-  eq(e.reach.round, 0, "the ladder starts over")
-  eq(next(e.unreachable), nil, "no marks")
-  eq(next(e.reach_told), nil, "nothing told")
-  eq(e.reach_since, w.now, "the mob is watched afresh from the new zone")
+  eq(e.reach.walk, nil, "the walk is forgotten")
+  eq(e.reach.ladder.round, 0, "the ladder starts over")
+  eq(next(e.reach.unreachable), nil, "no marks")
+  eq(next(e.reach.told), nil, "nothing told")
+  eq(e.reach.since, w.now, "the mob is watched afresh from the new zone")
 end)
 
 -- ---------------------------------------------------------------- the player's stance
