@@ -246,3 +246,71 @@ case("engine: a shared-timer row the game refuses still gives up its turn", func
   eq(io.used[1], "skill:Backstab", "tried first")
   eq(io.used[2], "skill:Bash", "Bash next, although Backstab was refused")
 end)
+
+case("rules: an off condition is kept but not counted; all off fires as with none", function()
+  local r = rows({ { name = "Heal", target = "self", phase = "always", conditions = {
+    { who = "me", what = "hp", op = "<", value = 50 },
+    { who = "me", what = "mana", op = ">", value = 20, enabled = false } } } })
+  eq(r[1].conditions[1].enabled, true, "on by default")
+  eq(r[1].conditions[2].enabled, false, "off is kept")
+  local odd = rows({ { name = "Heal", conditions = { { who = "me", what = "hp", op = "<", value = 50, enabled = "no" },
+    { who = "me", what = "hp", op = "<", value = 50, enabled = 0 } } } })
+  eq(odd[1].conditions[1].enabled, true, "a string is not a switch: on")
+  eq(odd[1].conditions[2].enabled, true, "nor a number")
+  local w = fake.world({ spells = { Heal = { gem = 1, ready = true, range = 100 } } })
+  w.me.mana = 5
+  local m = rules.new_memory()
+  eq(rules.blocker("spells", 1, r[1], w, m), "conditions", "the health condition still counts")
+  w.me.hp = 30
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "the off mana condition does not")
+  r[1].conditions[1].enabled = false
+  w.me.hp = 100
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "all off: as with none")
+end)
+
+case("rules: an off own-debuff condition is not watched", function()
+  local r = rows({ { name = "Imprecation", target = "enemy", recast = 60, per_target = true, conditions = {
+    { who = "target", what = "mybuff", op = "lacks", value = "Imprecation", enabled = false } } } })
+  local w = fake.world({ target = fake.spawn({ id = 10, buffs = { Imprecation = "mine" } }),
+    spells = { Imprecation = { gem = 1, ready = true, range = 200 } } })
+  w.fighting = true
+  check(rules.watches_debuff(r[1], w) == nil, "not watched")
+  eq(rules.blocker("spells", 1, r[1], w, rules.new_memory()), "", "fires though mine is on: the check is off")
+end)
+
+case("rules: a condition with an \"or\" group holds when it or one of its group that is on does", function()
+  local r = rows({ { name = "Shield", target = "self", phase = "always", conditions = {
+    { who = "me", what = "buff", op = "has", value = "Bulwark", any = {
+      { who = "me", what = "buff", op = "has", value = "Guardian" },
+      { who = "me", what = "buff", op = "has", value = "Conviction", enabled = false } } },
+    { who = "me", what = "hp", op = "<", value = 70 } } } })
+  local buffs = {}
+  local w = fake.world({ spells = { Shield = { gem = 1, ready = true, range = 0 } } })
+  w.me.has_buff = function(name) return buffs[name] == true end
+  w.me.hp = 50
+  local m = rules.new_memory()
+  eq(rules.blocker("spells", 1, r[1], w, m), "conditions", "none of the buffs")
+  buffs.Guardian = true
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "an alternative holds")
+  buffs.Guardian, buffs.Conviction = nil, true
+  eq(rules.blocker("spells", 1, r[1], w, m), "conditions", "an off alternative does not count")
+  buffs.Bulwark = true
+  w.me.hp = 90
+  eq(rules.blocker("spells", 1, r[1], w, m), "conditions", "the other line still must hold")
+  -- The line off: its group is off with it.
+  w.me.hp = 50
+  buffs.Bulwark = nil
+  r[1].conditions[1].enabled = false
+  eq(rules.blocker("spells", 1, r[1], w, m), "", "the line and its group are left out")
+end)
+
+case("rules: an own-debuff condition with an \"or\" is not the watched check", function()
+  local r = rows({ { name = "Imprecation", target = "enemy", recast = 60, per_target = true, conditions = {
+    { who = "target", what = "mybuff", op = "lacks", value = "Imprecation", any = {
+      { who = "target", what = "hp", op = ">", value = 90 } } } } } })
+  local w = fake.world({ target = fake.spawn({ id = 10, buffs = {} }),
+    spells = { Imprecation = { gem = 1, ready = true, range = 200 } } })
+  check(rules.watches_debuff(r[1], w) == nil, "not required, so not watched")
+  r[1].conditions[1].any[1].enabled = false
+  check(rules.watches_debuff(r[1], w) ~= nil, "its only alternative off: watched again")
+end)

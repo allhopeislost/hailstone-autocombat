@@ -26,6 +26,9 @@ case("conditions: numbers, booleans, buffs, missing subjects", function()
   check(not conditions.holds({ who = "target", what = "hp", op = "is", value = 1 }, w), "wrong op")
   check(not conditions.holds({ who = "nobody", what = "hp", op = "<", value = 1 }, w), "unknown subject")
   check(conditions.all({}, w), "no conditions")
+  check(conditions.all({ { who = "nobody", what = "hp", op = "<", value = 1, enabled = false } }, w), "an off one")
+  check(conditions.all({ { who = "nobody", what = "hp", op = "<", value = 1,
+    any = { { who = "pet", what = "exists", op = "is not" } } } }, w), "its \"or\" holds")
   eq(conditions.describe({ who = "target", what = "hp", op = "<", value = 50 }), "Target Health % < 50", "described")
 end)
 
@@ -81,4 +84,15 @@ case("conditions: poisoned, diseased and cursed", function()
   check(not conditions.holds({ who = "target", what = "poisoned", op = "is" }, blind), "unknown is")
   check(not conditions.holds({ who = "target", what = "poisoned", op = "is not" }, blind), "unknown is not")
   eq(conditions.describe({ who = "me", what = "cursed", op = "is" }), "Me is cursed", "described")
+end)
+
+case("conditions: a line with its \"or\" group", function()
+  local w = fake.world({ me = { mana = 30 } })
+  local line = { who = "me", what = "mana", op = ">", value = 50, any = {
+    { who = "me", what = "mana", op = "<", value = 40, enabled = false } } }
+  check(not conditions.has_alternative(line), "its only alternative is off")
+  check(not conditions.holds_line(line, w), "the line fails and its alternative is off")
+  line.any[1].enabled = true
+  check(conditions.has_alternative(line), "on now")
+  check(conditions.holds_line(line, w), "the alternative holds")
 end)

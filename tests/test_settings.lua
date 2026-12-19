@@ -144,3 +144,27 @@ case("settings: Mob Con defaults allow all and repaired settings preserve exclus
   s = settings.set(s, "targeting.mob_cons.Threateningly", false)
   eq(s.targeting.mob_cons.Threateningly, false, "individual toggle persists")
 end)
+
+case("settings: a condition's \"or\" group is kept one level deep, capped, its bad lines dropped", function()
+  local any = {}
+  for k = 1, settings.MAX_ALTERNATIVES + 3 do any[k] = { who = "me", what = "hp", op = "<", value = k } end
+  any[2] = { who = "nobody", what = "hp", op = "<", value = 1 } -- dropped
+  any[3].any = { { who = "me", what = "mana", op = "<", value = 1 } } -- no deeper group
+  local r = settings.repair({ spells = { { name = "Heal", conditions = {
+    { who = "me", what = "hp", op = "<", value = 50, any = any },
+    { who = "me", what = "hp", op = "<", value = 40, any = {} } } } } }).spells[1]
+  eq(#r.conditions[1].any, settings.MAX_ALTERNATIVES, "capped")
+  eq(r.conditions[1].any[2].value, 3, "the bad one dropped")
+  eq(r.conditions[1].any[2].any, nil, "one level deep")
+  eq(r.conditions[2].any, nil, "an empty group is no group")
+  local off = settings.repair({ spells = { { name = "Heal", conditions = { { who = "me", what = "hp", op = "<", value = 50,
+    any = { { who = "me", what = "mana", op = "<", value = 20, enabled = false } } } } } } }).spells[1]
+  eq(off.conditions[1].any[1].enabled, false, "an alternative's switch is kept")
+end)
+
+case("settings: the window's \"or\" cap is the settings' own", function()
+  local f = assert(io.open(assert(package.searchpath("ui.modern.autocombat", package.path))))
+  local text = f:read("a")
+  f:close()
+  eq(tonumber(text:match("local COND_OR_MAX = (%d+)")), settings.MAX_ALTERNATIVES, "the same cap")
+end)

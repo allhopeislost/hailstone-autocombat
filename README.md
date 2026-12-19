@@ -86,7 +86,15 @@ fires. A row has:
 - **Recast:** seconds to wait before it fires again. Tick **for each target** to count the wait separately for
   each mob (useful for a damage-over-time spell or a debuff).
 - **Conditions:** for example "Me Health % < 50", "Target Health % > 20", "Me lacks Spirit of Wolf",
-  "Target is named", "Mobs on me within 30 of the target >= 3". Every condition must hold.
+  "Target is named", "Mobs on me within 30 of the target >= 3". Every condition must hold. Each condition has
+  its own switch: one that is off keeps its values but does not count (a row with all of them off fires as if it had
+  none). The tile says how many are off.
+  - **Or:** click **+ or** on a condition to add an alternative under it, indented: the condition holds when it or
+    one of its alternatives holds (for example "Me has Bulwark", or "Me has Guardian", or "Me has Conviction",
+    instead of three rows). The other conditions must still hold too. Each alternative has its own switch; turning
+    off the condition above turns off its alternatives with it. Removing that condition moves its first alternative
+    up, with that alternative's own switch. At most 8 alternatives per condition. An Auto Combat version before this
+    one ignores the alternatives, so such a row fires less often there, and saving the settings there drops them.
   - For a cure row: "Me is poisoned", "Me is diseased" and "Me is cursed" (and the same for the target) hold
     while a buff with poison, disease or curse counters is on you or on it. They need a Hailstone client with
     `Spawn.Poisoned`, `.Diseased` and `.Cursed`; an older one never sees them. Someone else's are known only while

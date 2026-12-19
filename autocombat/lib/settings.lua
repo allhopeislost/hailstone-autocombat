@@ -112,16 +112,28 @@ local function fill(defaults, given)
   return out
 end
 
-function M.condition(c)
+-- A condition line may carry "or" alternatives (any: conditions of its own, one level deep, at most MAX_ALTERNATIVES):
+-- the line holds when it holds or one of them does.
+M.MAX_ALTERNATIVES = 8
+
+function M.condition(c, alternative)
   if type(c) ~= "table" then return nil end
   local p = catalog.property(c.who, c.what)
   if not p or not catalog.valid_op(p.kind, c.op) then return nil end
-  local out = { who = c.who, what = c.what, op = c.op }
+  local out = { who = c.who, what = c.what, op = c.op, enabled = bool(c.enabled, true) } -- off: kept, not counted
   if p.kind == "buff" then out.value = text(c.value, "")
   elseif p.kind == "count" then
     out.value = number(c.value, p.default or 0, 0, 100)
     out.radius = number(c.radius, p.radius or 30, 1, 300)
   elseif p.kind ~= "bool" then out.value = number(c.value, p.default or 0) end
+  if not alternative and type(c.any) == "table" then
+    local any = {}
+    for _, a in ipairs(c.any) do
+      local ok = #any < M.MAX_ALTERNATIVES and M.condition(a, true)
+      if ok then any[#any + 1] = ok end
+    end
+    if #any > 0 then out.any = any end
+  end
   return out
 end
 
