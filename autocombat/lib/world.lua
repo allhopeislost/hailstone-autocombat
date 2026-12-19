@@ -106,6 +106,13 @@ local function me_table(me, haters)
     los = true,
     buffs_known = true,
   }
+  if t.bard and t.casting then
+    -- The song: its name, what is left of its bar (nil on a client before 0.7.4-beta) and its cast time (lib/engine.lua
+    -- tells the cast from the repeats after it).
+    t.casting_name = me.Casting.Name() or ""
+    t.cast_left = tonumber(me.CastTimeLeft())
+    t.casting_ms = tonumber(me.Casting.MyCastTime()) or 0
+  end
   cure_states(t, me)
   t.has_buff = function(name) return me.Buff(name)() ~= nil or me.Song(name)() ~= nil end
   t.my_buff = t.has_buff

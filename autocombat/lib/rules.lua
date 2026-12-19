@@ -87,6 +87,15 @@ function M.blocker(list, i, row, world, memory)
   if not row.enabled then return "off" end
   if row.burn and not world.burn then return "burn only" end
   if world.me.casting then return "casting" end
+  -- A bard whose song repeats: a /cast would stop the song (and a twist), and so would a clicky with a cast time (the
+  -- server ends the song). They wait (world.me.song_waits), and the song that already goes is never cast again.
+  if world.me.song then
+    if row.kind == "spell" and (world.me.song_waits or row.name:lower() == world.me.song) then return "singing" end
+    if row.kind == "item" and world.me.song_waits then
+      local it = world.item(row.name)
+      if it and (it.cast_time or 0) > 0 then return "singing" end
+    end
+  end
   if not M.phase_holds(row, world) then return "phase" end
   local to = M.recipient(row, world)
   if not to then return "no " .. row.target end

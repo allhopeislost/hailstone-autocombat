@@ -911,6 +911,35 @@ case("engine: losing the pet after stopping cancels a pending pull", function()
   check(not io.has("/cast 2"), "no pull spell")
 end)
 
+-- A bard singing a song that repeats: the client calls it casting the whole time. (The engine marks a repeat in the
+-- snapshot, which the client reads afresh each tick: a test sets it again before each tick.)
+local function singing(w, name, ms)
+  w.me.bard, w.me.casting, w.me.casting_name, w.me.casting_ms, w.me.song = true, true, name, ms, nil
+end
+
+case("engine: a bard's repeating song stops nothing after its own cast time", function()
+  local s, e, io = setup({ mode = "hunter" })
+  local mob = fake.spawn({ id = 20, name = "a bat", x = 100, y = 0, distance = 100, level = 10 })
+  local w = fake.world({ hunt = { mob }, spawns = { mob }, paths = { [20] = 120 } })
+  singing(w, "Selo's Accelerando", 3000)
+  engine.tick(e, w, s, io)
+  eq(e.hunt, nil, "the song's own cast: waits")
+  w.now = w.now + 3000
+  singing(w, "Selo's Accelerando", 3000)
+  engine.tick(e, w, s, io)
+  eq(e.hunt, nil, "still within the settle")
+  w.now = w.now + 600
+  singing(w, "Selo's Accelerando", 3000)
+  engine.tick(e, w, s, io)
+  eq(e.hunt and e.hunt.id, 20, "the song repeats: Hunter goes on")
+  -- A new song (another twist): its own cast time counts again.
+  io.clear()
+  singing(w, "Chant of Battle", 3000)
+  w.now = w.now + 100
+  engine.tick(e, w, s, io)
+  check(not io.has("/nav id 20 distance=10"), "waits for the new song's cast")
+end)
+
 local function count(io, line)
   local n = 0
   for _, l in ipairs(io.lines) do if l == line then n = n + 1 end end
@@ -1051,4 +1080,112 @@ case("engine: the player's own cast holds the walk too; a pause ends the hold", 
   engine.pause(e, io)
   check(io.has("/nav stop"), "the walk stops")
   eq(e.held, false, "no hold left")
+end)
+
+local function bard_rows(given)
+  given.spells = {
+    { name = "Chant of Battle", target = "self", phase = "always", recast = 30 },
+    { name = "Selo's Accelerando", target = "self", phase = "always" } }
+  local s, e, io = setup(given)
+  local spells = { ["Selo's Accelerando"] = { gem = 1, ready = true, range = 0, cast_time = 3000 },
+    ["Chant of Battle"] = { gem = 2, ready = true, range = 0, cast_time = 3000 } }
+  return s, e, io, fake.world({ spells = spells })
+end
+
+case("engine: a bard's Spells rows wait while a song repeats (the twist goes on); a singing bard does not sit", function()
+  local s, e, io, w = bard_rows({ rest = { sit_mana = 50 } })
+  singing(w, "Selo's Accelerando", 3000)
+  w.me.mana = 10
+  engine.tick(e, w, s, io)
+  w.now = w.now + 3600
+  singing(w, "Selo's Accelerando", 3000)
+  engine.tick(e, w, s, io)
+  check(not io.has("/cast 1") and not io.has("/cast 2"), "no /cast: it would stop the twist")
+  check(not io.has("/sit"), "a bard singing does not sit")
+end)
+
+case("engine: with 'Let spell rows stop my song' a row stops the song, then casts; the stop is not a cast", function()
+  local s, e, io, w = bard_rows({ general = { song_rows_stop = true } })
+  singing(w, "Selo's Accelerando", 3000)
+  engine.tick(e, w, s, io)
+  w.now = w.now + 3600
+  singing(w, "Selo's Accelerando", 3000)
+  engine.tick(e, w, s, io)
+  check(not io.has("/cast 1"), "not the song that repeats")
+  eq(count(io, "/cast 2"), 1, "the click that stops the song")
+  eq(e.last, "Stopped the song for Chant of Battle", "said so")
+  -- The song stopped: the next tick casts for real, and only that counts (the recast starts now).
+  w.me.casting, w.me.song, w.me.casting_name = false, nil, nil
+  w.now = w.now + 100
+  engine.tick(e, w, s, io)
+  eq(count(io, "/cast 2"), 2, "cast")
+  eq(e.last, "Cast Chant of Battle on Tester", "a real cast")
+  w.now = w.now + 1000
+  engine.tick(e, w, s, io)
+  eq(count(io, "/cast 2"), 2, "the recast holds it: the stop did not burn it")
+end)
+
+case("engine: a bard's song: the client's bar decides when its own cast is over; a song sung again counts again", function()
+  local s, e, io = setup({ mode = "hunter" })
+  local mob = fake.spawn({ id = 20, x = 100, distance = 100 })
+  local w = fake.world({ hunt = { mob }, spawns = { mob }, paths = { [20] = 120 } })
+  local function bar(left)
+    singing(w, "Selo's Accelerando", 3000)
+    w.me.cast_left = left
+  end
+  bar(2000)
+  engine.tick(e, w, s, io)
+  w.now = w.now + 5000
+  bar(100) -- a slow bar (no haste, or a lag): still its own cast, past the table's cast time
+  engine.tick(e, w, s, io)
+  eq(e.hunt, nil, "the bar still runs")
+  w.now = w.now + 200
+  bar(0)
+  engine.tick(e, w, s, io)
+  eq(e.hunt, nil, "the bar is done: the settle")
+  w.now = w.now + 600
+  bar(0)
+  engine.tick(e, w, s, io)
+  eq(e.hunt and e.hunt.id, 20, "the song repeats: Hunter goes on")
+  -- Stopped and sung again between two ticks: the same name, a new bar.
+  e.hunt = nil
+  w.now = w.now + 100
+  bar(2500)
+  engine.tick(e, w, s, io)
+  eq(e.hunt, nil, "its own cast again")
+end)
+
+case("engine: a bard's camp pull with a spell stops the song first; that is not a pull", function()
+  local s, e, io = setup({ mode = "hunter", hunter = { style = "camp", pull_kind = "spell", pull_name = "Lute Slap",
+    camp = { x = 0, y = 0, z = 0, zone = "testzone" } } })
+  local mob = fake.spawn({ id = 20, name = "a bat", x = 50, distance = 50 })
+  local w = fake.world({ hunt = { mob }, spawns = { mob }, paths = { [20] = 60 },
+    spells = { ["Lute Slap"] = { gem = 3, ready = true, range = 200, cast_time = 1000 } } })
+  w.zone = "testzone"
+  engine.tick(e, w, s, io)
+  eq(e.hunt and e.hunt.id, 20, "chose it")
+  w.target, w.target_id = mob, 20
+  singing(w, "Selo's Accelerando", 3000)
+  e.song = { name = "selo's accelerando", seen = w.now - 5000, ended = w.now - 1000 }
+  io.clear()
+  engine.tick(e, w, s, io)
+  check(io.has("/cast 3"), "the click that stops the song")
+  check(not e.hunt.pulled, "not pulled")
+  check(not io.has("/nav loc 0.0 0.0 0.0"), "not back to camp")
+  -- Next tick, the song stopped: the real pull.
+  w.me.casting, w.me.song, w.me.casting_name = false, nil, nil
+  w.now = w.now + 100
+  engine.tick(e, w, s, io)
+  check(e.hunt.pulled, "pulled now")
+end)
+
+case("engine: a non-bard's cast still waits, however long it goes", function()
+  local s, e, io = setup({ mode = "hunter" })
+  local mob = fake.spawn({ id = 20, x = 100, distance = 100 })
+  local w = fake.world({ hunt = { mob }, spawns = { mob }, paths = { [20] = 120 } })
+  w.me.casting, w.me.casting_name, w.me.casting_ms = true, "Gate", 3000
+  engine.tick(e, w, s, io)
+  w.now = w.now + 60000
+  engine.tick(e, w, s, io)
+  eq(e.hunt, nil, "waits")
 end)

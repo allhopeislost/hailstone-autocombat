@@ -40,7 +40,8 @@ local function client(spawns, xtargets, target_id, me)
   mq.TLO.Me = value({ ID = 1, Name = "Tester", CleanName = "Tester", PctHPs = 100, PctMana = 100,
     PctEndurance = 100, CurrentMana = 1000, Combat = true, CombatState = "COMBAT", Pet = pet,
     Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed,
-    Class = value({ ID = me and me.class or 1 }) })
+    Class = value({ ID = me and me.class or 1 }),
+    Casting = value({ Name = me and me.song, MyCastTime = me and me.song_ms }, me ~= nil and me.song ~= nil) })
   -- A client with /stick pause has Stick.Stopped (me.old_client: one without).
   local stick = {}
   if not (me and me.old_client) then stick.Stopped = false end
@@ -223,4 +224,17 @@ case("world: a client with /stick pause can hold; a bard is known", function()
   local o = old.read(settings.defaults())
   eq(o.can_hold, false, "an older client: no hold")
   eq(o.me.bard, false, "not a bard")
+end)
+
+case("world: a bard's song: its name and its own cast time", function()
+  local _, world = client({}, {}, 0, { class = 8, song = "Selo's Accelerando", song_ms = 3000 })
+  local w = world.read(settings.defaults())
+  eq(w.me.bard, true, "a bard")
+  eq(w.me.casting, true, "the client calls the song casting")
+  eq(w.me.casting_name, "Selo's Accelerando", "its name")
+  eq(w.me.casting_ms, 3000, "its cast time")
+  local _, other = client({}, {}, 0, {})
+  local o = other.read(settings.defaults())
+  eq(o.me.bard, false, "not a bard")
+  eq(o.me.casting_name, nil, "no song read")
 end)
