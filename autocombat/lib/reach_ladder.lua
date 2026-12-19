@@ -9,6 +9,8 @@ M.WALK_MS = 8000      -- longest walk over the mesh before it counts as done
 M.COOLDOWN_MS = 15000 -- pause between two rounds after a give-up
 M.MAX_ROUNDS = 3      -- ladders per mob; after that the ladder stays silent for this mob
 M.WALK_DISTANCE = 2   -- how near the mesh walk goes to the mob
+-- The client's /stick only walks in a straight line within this range; a mob further off needs a mesh walk first.
+M.FAR_WALK_DISTANCE = 40
 
 -- Verdicts that start or continue the ladder. "ok" and "closing" are not bad.
 local BAD = { far = true, height = true, sight = true, silent = true }
@@ -16,6 +18,15 @@ local BAD = { far = true, height = true, sight = true, silent = true }
 -- Rung order by reason: walking round matters more than the side when there is no sight.
 local SIGHT_RUNGS = { "closer", "walk", "flip" }
 local OTHER_RUNGS = { "closer", "flip", "walk" }
+-- Too far (or too high) and beyond stick range: walk over the mesh first; the side does not help at that range.
+local FAR_RUNGS = { "walk", "closer" }
+local FAR_REASONS = { far = true, height = true }
+
+local function rung_order(reason, distance)
+  if reason == "sight" then return SIGHT_RUNGS end
+  if FAR_REASONS[reason] and distance and distance > M.FAR_WALK_DISTANCE then return FAR_RUNGS end
+  return OTHER_RUNGS
+end
 
 -- States: "ok" (nothing wrong), "suspect" (bad, waiting for confirmation), "acting" (climbing the rungs),
 -- "walking" (a mesh walk runs), "cooldown" (between rounds), "done" (all rounds used for this mob).
@@ -44,8 +55,8 @@ function M.fix(st)
   return { distance = st.fix.distance, behind = st.fix.behind }
 end
 
-local function build_ladder(reason, assist)
-  local order = reason == "sight" and SIGHT_RUNGS or OTHER_RUNGS
+local function build_ladder(reason, assist, distance)
+  local order = rung_order(reason, distance)
   local ladder = {}
   for _, rung in ipairs(order) do
     if not (assist and rung == "flip") then ladder[#ladder + 1] = rung end
@@ -131,7 +142,7 @@ local function confirm(st, verdict, now, cfg, ctx)
       st.state = "done"
       return nil
     end
-    st.ladder = build_ladder(verdict, ctx.assist)
+    st.ladder = build_ladder(verdict, ctx.assist, ctx.distance)
     st.rung = 0
     st.resticked = false
   end

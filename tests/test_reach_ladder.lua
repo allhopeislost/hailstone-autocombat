@@ -278,3 +278,49 @@ case("reach ladder: RETRY_MS holds after an ok and a quick new confirm", functio
   eq(#out, 1, "one action")
   eq(out[1] and out[1].at, CONFIRM + ladder.RETRY_MS, "not before RETRY_MS")
 end)
+
+-- Beyond stick range for "far" and "height": walk the mesh first, then closer, no flip.
+local FAR_AWAY = ladder.FAR_WALK_DISTANCE + 20
+local IN_RANGE = ladder.FAR_WALK_DISTANCE - 20
+
+case("reach ladder: far beyond stick range walks first", function()
+  for _, reason in ipairs({ "far", "height" }) do
+    local st = ladder.new()
+    local c = ctx({ distance = FAR_AWAY })
+    local out = run(st, reason, 0, CONFIRM + ladder.WALK_MS + 2 * ladder.RETRY_MS, c)
+    eq(kinds(out), "walk,walk_done,closer,give_up", reason .. " far order")
+    eq(out[1].at, CONFIRM, reason .. " walk at confirmation")
+    eq(out[1].act.distance, ladder.WALK_DISTANCE, reason .. " walk distance")
+    eq(out[2].at - out[1].at, ladder.WALK_MS, reason .. " walk runs WALK_MS")
+    eq(out[3].at - out[2].at, ladder.RETRY_MS, reason .. " wait after the walk")
+    eq(out[3].act.distance, CLOSE, reason .. " closer distance")
+    eq(out[4].at - out[3].at, ladder.RETRY_MS, reason .. " wait before give up")
+  end
+end)
+
+case("reach ladder: far walk ends on arrival", function()
+  local st = ladder.new()
+  local c = ctx({ distance = FAR_AWAY })
+  eq(ladder.step(st, "far", 0, cfg(), c), nil, "suspect")
+  eq(ladder.step(st, "far", CONFIRM, cfg(), c).kind, "walk", "walk first")
+  local arrived = ctx({ distance = FAR_AWAY, walk_arrived = true })
+  eq(ladder.step(st, "far", CONFIRM + TICK_MS, cfg(), arrived).kind, "walk_done", "arrival ends the walk")
+  local done_at = CONFIRM + TICK_MS
+  eq(#run(st, "far", done_at + TICK_MS, done_at + ladder.RETRY_MS - TICK_MS, c), 0, "RETRY_MS after the walk")
+  eq(ladder.step(st, "far", done_at + ladder.RETRY_MS, cfg(), c).kind, "closer", "still bad: closer")
+  eq(ladder.step(st, "far", done_at + 2 * ladder.RETRY_MS, cfg(), c).kind, "give_up", "then give up")
+end)
+
+case("reach ladder: distance within stick range or unknown keeps the old order", function()
+  for _, distance in ipairs({ IN_RANGE, ladder.FAR_WALK_DISTANCE, false }) do
+    local c = ctx({ distance = distance or nil })
+    local label = tostring(distance or "nil")
+    eq(kinds(run(ladder.new(), "far", 0, ROUND_END, c)), "closer,flip,walk,walk_done,give_up", "far " .. label)
+  end
+  eq(kinds(run(ladder.new(), "sight", 0, ROUND_END, ctx({ distance = FAR_AWAY }))),
+    "closer,walk,walk_done,flip,give_up", "sight far away keeps the sight order")
+  eq(kinds(run(ladder.new(), "silent", 0, ROUND_END, ctx({ distance = FAR_AWAY }))),
+    "closer,flip,walk,walk_done,give_up", "silent far away keeps the old order")
+  eq(kinds(run(ladder.new(), "far", 0, ROUND_END, ctx({ distance = FAR_AWAY, assist = true }))),
+    "walk,walk_done,closer,give_up", "assist far away")
+end)
