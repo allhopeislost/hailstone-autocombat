@@ -48,9 +48,11 @@ end
 
 -- Rule 2: moments in which nothing is judged. Auto attack that is not on yet does not count here: the engine only
 -- turns it on within the attack range, so a mob too far or too high from the start must still be judged on its
--- geometry. Only the swing based "silent" waits for auto attack (see silent()).
+-- geometry. Only the swing based "silent" waits for auto attack (see silent()). A player who is not standing (sitting,
+-- ducking, feigning, looting) cannot swing at all, which says nothing about the mob.
 local function not_judged(me, now, ctx)
   if me.casting or me.feigned or me.dead then return true end
+  if me.standing == false or me.sitting or me.ducking then return true end
   return ctx.fight_since == nil or now - ctx.fight_since < M.GRACE_MS
 end
 

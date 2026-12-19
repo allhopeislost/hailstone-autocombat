@@ -28,6 +28,10 @@ local FACE_MS = 1000          -- how often a fight target is faced when not stic
 local ASSIST_MS = 1500        -- how often /assist asks again while there is nothing to fight
 local LOOK_MS = 1000          -- hunter: how often it looks for a mob
 local SIT_RETRY_MS = 3000     -- resting: how often /sit is sent again while the player is not sitting yet
+local STAND_RETRY_MS = 1000   -- fighting: how often /stand is sent again while the player stays sitting or ducking
+-- How often /attack on is sent again while auto attack stays off. The first goes at once; the client may turn it off
+-- again at once (it does every frame while the player is not standing), and each turn prints "Auto attack is off."
+local ATTACK_RETRY_MS = 1000
 local PET_RETRY_MS = 3000     -- the first gap before the pet order goes again while the pet is not on the fight target
 local PET_TRIES = 4           -- ... and at most this many orders per pet and target; each gap is twice the one before
 local PET_GRACE_MS = 1500     -- a pet that was on the fight target counts as gone off it after this long (a pet focus
@@ -84,6 +88,8 @@ function M.new()
     nav = nil,           -- what /nav was sent to ("camp", "mob", "assist")
     nav_mob = nil,       -- the mob a "mob" walk goes to
     sat = false,         -- Auto Combat sat the player down
+    stand_at = nil,      -- when a fight last sent /stand (STAND_RETRY_MS)
+    attack_at = nil,     -- when /attack on was last sent (ATTACK_RETRY_MS); nil after Auto Combat's own /attack off
     pet_sent = {},       -- fight target id -> { pet_id, zone, at, far, tries, rounds, confirmed, off_since,
                          -- warned, gave_up, gave_up_noted, drift_noted }: the pet order on the current target only
                          -- (see send_pet)
@@ -164,6 +170,7 @@ function M.pause(e, io, why)
   e.running = false
   stop_moving(e, io)
   if e.attack_on then io.cmd('/attack off') end
+  e.attack_at = nil
   if e.pet_out then
     if io.pet_back_off then io.pet_back_off() else io.cmd('/pet back off') end
   end
@@ -291,6 +298,35 @@ end
 
 -- ---------------------------------------------------------------- acting
 
+-- Whether the player stands: as the client says, else not sitting, ducking, feigning or dead. The client turns auto
+-- attack off every frame while the player is not standing (and prints "Auto attack is off."), so /attack on waits.
+local function upright(me)
+  if me.standing ~= nil then return me.standing end
+  return not (me.sitting or me.ducking or me.feigned or me.dead)
+end
+
+-- A stance a fight gets the player up from: sitting or ducking. Never a feign: lying there is the player's own choice
+-- (a feign pull or an escape) and a /stand would undo it. Stunned or dead: nothing to do but wait.
+local function may_stand(me)
+  return (me.sitting or me.ducking) and not me.feigned and not me.dead and not me.stunned
+end
+
+-- /stand for a fight, at most every STAND_RETRY_MS (a duck under a low ceiling stays until there is room).
+local function stand_up(e, world, io)
+  if not may_stand(world.me) then return end
+  if e.stand_at and world.now - e.stand_at < STAND_RETRY_MS then return end
+  io.cmd('/stand')
+  e.sat, e.stand_at = false, world.now
+end
+
+-- /attack on, only while the player stands, and again at most every ATTACK_RETRY_MS while it stays off.
+local function attack_on(e, world, io)
+  if not upright(world.me) then return end
+  if e.attack_at and world.now - e.attack_at < ATTACK_RETRY_MS then return end
+  io.cmd('/attack on')
+  e.attack_on, e.attack_at = true, world.now
+end
+
 -- A cast, an ability or an item's click on `to` (a table from the snapshot with an id). A row for someone other than the fight
 -- target targets them first and the fight target again after: attack off meanwhile, so it never swings at a
 -- friend.
@@ -330,7 +366,10 @@ local function fire(e, list, i, row, to, world, io, s)
   end
   if retarget then
     if back and back ~= 0 then io.cmd('/target id ' .. back) else io.cmd('/target clear') end
-    if attack_back then io.cmd('/attack on') end
+    if attack_back and upright(world.me) then
+      io.cmd('/attack on')
+      e.attack_at = world.now
+    end
   end
   if ok then
     rules.fired(list, i, row, e.memory, world.now, to.id)
@@ -347,10 +386,7 @@ local function fire_rows(e, world, s, io)
     if world.now - e.last_action[list] >= s.general.action_gap * 1000 then
       local i, row, to = rules.next(list, s[list], world, e.memory)
       if i then
-        if world.me.sitting and not world.me.feigned then
-          io.cmd('/stand')
-          e.sat = false
-        end
+        stand_up(e, world, io)
         fire(e, list, i, row, to, world, io, s)
         return true
       end
@@ -772,6 +808,9 @@ local function watch_reach(e, world, s, io, f, partial, pet_hunt)
     reset_reach(e)
     e.reach_id, e.reach_since = f.id, world.now
   end
+  -- Not standing, the player cannot swing: the time down is not judged, and the grace and the silent swings count
+  -- from when the player stands again.
+  if not upright(world.me) then e.reach_since = world.now end
   local verdict_cfg, verdict_ctx, ladder_cfg, ladder_ctx = reach_inputs(e, world, s, f, partial, pet_hunt)
   local verdict = reach_verdict.assess(world.me, f, world.reach, world.now, verdict_cfg, verdict_ctx)
   -- A walk round runs to its end whatever the verdict says; it still moves the player.
@@ -784,6 +823,7 @@ end
 local function fight(e, world, s, io, f)
   if f.id ~= e.fight_id then
     e.fight_id = f.id
+    e.attack_at = nil -- a new fight target: its first /attack on goes at once
     e.memory.fresh = true
     note(e, "Fighting " .. (f.name or "?"), io)
   end
@@ -819,10 +859,8 @@ local function fight(e, world, s, io, f)
     return
   end
   local t = world.target
-  if world.me.sitting and not world.me.feigned then
-    io.cmd('/stand')
-    e.sat = false
-  end
+  stand_up(e, world, io)
+  if not upright(world.me) then e.status = "Fighting " .. (f.name or "?") .. " (not standing)" end
   local partial = s.mode == "manual" and s.style == "partial"
   local pet_hunt = pet_hunting(s)
   if s.general.stick and not partial and not pet_hunt then
@@ -838,8 +876,7 @@ local function fight(e, world, s, io, f)
   -- A stick started while a cast goes: held at once.
   if world.me.casting then hold(e, world, s, io) end
   if s.general.attack and not world.me.combat and (in_attack_range(world.me, t) or reach_fixing(e, s, f)) then
-    io.cmd('/attack on')
-    e.attack_on = true
+    attack_on(e, world, io)
   end
   -- Not while the stick is held for a cast: a /stick now would undo the hold.
   if s.general.reposition and not e.held then watch_reach(e, world, s, io, f, partial, pet_hunt) end
@@ -873,7 +910,7 @@ local function fight_over(e, world, s, io)
   end
   if world.me.combat and #world.haters == 0 then
     io.cmd('/attack off')
-    e.attack_on = false
+    e.attack_on, e.attack_at = false, nil
   end
   e.pet_sent = {}
   -- A dead mob leaves the pet nothing to be called back from; one dropped alive (ignored) may still hold it.

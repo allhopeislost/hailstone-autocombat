@@ -85,6 +85,12 @@ function M.alive(id)
   return sp() ~= nil and sp.Dead() ~= true and kind ~= "PC" and kind ~= "Corpse"
 end
 
+-- A boolean as the client gives it; nil for anything else (a client without the member).
+local function bool_or_nil(v)
+  if type(v) == "boolean" then return v end
+  return nil
+end
+
 -- The player.
 local function me_table(me, haters)
   local t = {
@@ -97,6 +103,14 @@ local function me_table(me, haters)
     moving = me.Moving() == true,
     sitting = me.Sitting() == true,
     feigned = me.Feigning() == true,
+    -- The stance: standing as the client says (nil when it does not say), ducking (the client ducks a player itself
+    -- under a low ceiling), stunned, and the raw StandState for the log (100 standing, 105 looting or binding
+    -- wounds, 110 sitting, 111 ducking, 115 feigning). The client turns auto attack off every frame while the
+    -- player is not standing.
+    standing = bool_or_nil(me.Standing()),
+    ducking = me.Ducking() == true,
+    stunned = me.Stunned() == true,
+    stand_state = tonumber(me.StandState()),
     dead = me.Dead() == true,
     combat = me.Combat() == true,     -- auto attack on
     in_combat = me.CombatState() == "COMBAT",

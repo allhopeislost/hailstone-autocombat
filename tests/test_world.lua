@@ -41,6 +41,8 @@ local function client(spawns, xtargets, target_id, me)
     PctEndurance = 100, CurrentMana = 1000, Combat = true, CombatState = "COMBAT", Pet = pet,
     Poisoned = me and me.poisoned, Diseased = me and me.diseased, Cursed = me and me.cursed,
     Class = value({ ID = me and me.class or 1 }),
+    Standing = me and me.standing, Ducking = me and me.ducking, Stunned = me and me.stunned,
+    StandState = me and me.stand_state,
     Casting = value({ Name = me and me.song, MyCastTime = me and me.song_ms }, me ~= nil and me.song ~= nil) })
   -- A client with /stick pause has Stick.Stopped (me.old_client: one without).
   mq.TLO.EverQuest = value({ GameState = "INGAME" })
@@ -303,4 +305,36 @@ case("world: with reposition off, the stick and MoveUtils are not read", functio
   eq(w.move_stuck, nil, "no stuck state")
   eq(state.stick_member_reads, 0, "the Stick's own members were not read")
   eq(state.tlo_reads.MoveUtils, nil, "the MoveUtils TLO was not looked up")
+end)
+
+case("world: the player's stance: standing, ducking, stunned and the stand state; unknown on a client without them", function()
+  local _, world = client({}, {}, 0, { standing = false, ducking = true, stunned = true, stand_state = 111 })
+  local me = world.read(settings.defaults()).me
+  eq(me.standing, false, "not standing")
+  eq(me.ducking, true, "ducking")
+  eq(me.stunned, true, "stunned")
+  eq(me.stand_state, 111, "the stand state")
+  local _, up = client({}, {}, 0, { standing = true, stand_state = 100 })
+  local u = up.read(settings.defaults()).me
+  eq(u.standing, true, "standing")
+  eq(u.ducking, false, "not ducking")
+  local _, old = client({}, {}, 0, {})
+  local o = old.read(settings.defaults()).me
+  eq(o.standing, nil, "standing unknown")
+  eq(o.stand_state, nil, "stand state unknown")
+  eq(o.ducking, false, "ducking reads false")
+end)
+
+case("world and engine: a ducked player gets /stand and no /attack on", function()
+  local _, world = client({ { id = 9, hp = 100 } }, { { type = 1, spawn_id = 9 } }, 9,
+    { standing = false, ducking = true, stand_state = 111 })
+  local w = world.read(settings.defaults())
+  w.me.combat = false
+  local s = settings.defaults()
+  local e = engine.new()
+  local io = fake.io()
+  engine.start(e, io)
+  engine.tick(e, w, s, io)
+  check(io.has("/stand"), "stands up")
+  check(not io.has("/attack on"), "no /attack on while ducked")
 end)

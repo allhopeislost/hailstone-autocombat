@@ -1896,3 +1896,116 @@ case("engine: a zone change forgets the watchdog's state and marks, and stops it
   eq(next(e.reach_told), nil, "nothing told")
   eq(e.reach_since, w.now, "the mob is watched afresh from the new zone")
 end)
+
+-- ---------------------------------------------------------------- the player's stance
+
+local STANCE_TICK_MS = 100     -- the normal tick
+local STANCE_RETRY_MS = 1000   -- ATTACK_RETRY_MS and STAND_RETRY_MS in lib/engine.lua
+local STANCE_LONG_MS = 3000
+
+local function count(io, line)
+  local n = 0
+  for _, l in ipairs(io.lines) do if l == line then n = n + 1 end end
+  return n
+end
+
+-- A fight on mob 9 in melee range with auto attack off and the player as `me` says; ticks for `ms` (the first tick at
+-- once) with auto attack staying off, as the client keeps it while the player is not standing.
+local function stance_fight(me, ms, given)
+  local s, e, io = setup(given or {})
+  local mob = fake.spawn({ id = 9, name = "a gnoll", distance = 10 })
+  local w = fake.world({ haters = { mob }, target = mob, me = me })
+  engine.tick(e, w, s, io)
+  for _ = 1, (ms or 0) // STANCE_TICK_MS - 1 do
+    w.now = w.now + STANCE_TICK_MS
+    engine.tick(e, w, s, io)
+  end
+  return s, e, io, w
+end
+
+case("engine: ducking, no auto attack; /stand at once and again only after the retry gap", function()
+  local _, e, io = stance_fight({ standing = false, ducking = true }, STANCE_LONG_MS)
+  eq(count(io, "/attack on"), 0, "no /attack on while not standing")
+  eq(io.lines[1], "/stand", "/stand at once, the first thing")
+  eq(count(io, "/stand"), STANCE_LONG_MS // STANCE_RETRY_MS, "/stand once per retry gap")
+  eq(e.status, "Fighting a gnoll (not standing)", "the status says why")
+end)
+
+case("engine: sitting in a fight, /stand once per retry gap", function()
+  local _, _, io = stance_fight({ standing = false, sitting = true }, STANCE_RETRY_MS)
+  eq(count(io, "/stand"), 1, "one /stand within the gap")
+  eq(count(io, "/attack on"), 0, "no /attack on while sitting")
+end)
+
+case("engine: feigning, stunned or not standing for another reason: no /stand and no /attack on", function()
+  for what, me in pairs({ feigned = { standing = false, feigned = true },
+      stunned = { standing = false, ducking = true, stunned = true },
+      looting = { standing = false, stand_state = 105 },
+      ["feigned, standing unknown"] = { feigned = true } }) do
+    local _, e, io = stance_fight(me, STANCE_LONG_MS)
+    eq(count(io, "/stand"), 0, what .. ": no /stand")
+    eq(count(io, "/attack on"), 0, what .. ": no /attack on")
+    eq(e.status, "Fighting a gnoll (not standing)", what .. ": status")
+  end
+end)
+
+case("engine: a feign that broke and left the player standing: /attack on at once", function()
+  local s, e, io, w = stance_fight({ standing = false, feigned = true }, STANCE_LONG_MS)
+  io.clear()
+  w.me.standing, w.me.feigned = true, false
+  w.now = w.now + STANCE_TICK_MS
+  engine.tick(e, w, s, io)
+  check(io.has("/attack on"), "attacks at once")
+  check(not io.has("/stand"), "no /stand needed")
+end)
+
+case("engine: standing unknown and auto attack refused: /attack on at once, then once per retry gap", function()
+  local _, _, io = stance_fight({}, STANCE_LONG_MS)
+  eq(io.lines[2], "/attack on", "the first /attack on at once")
+  eq(count(io, "/attack on"), STANCE_LONG_MS // STANCE_RETRY_MS, "once per retry gap, not every tick")
+  eq(count(io, "/stand"), 0, "no /stand")
+end)
+
+case("engine: Auto Combat's own /attack off lets the next /attack on go at once", function()
+  local s, e, io, w = stance_fight({ standing = true }, STANCE_TICK_MS)
+  check(io.has("/attack on"), "attacks")
+  -- The mob dies and nothing is left on the player: attack off.
+  w.me.combat = true
+  w.haters, w.target, w.target_id = {}, nil, 0
+  w.now = w.now + STANCE_TICK_MS
+  engine.tick(e, w, s, io)
+  check(io.has("/attack off"), "attack off after the fight")
+  io.clear()
+  local mob = fake.spawn({ id = 10, name = "an orc", distance = 10 })
+  local w2 = fake.world({ haters = { mob }, target = mob, me = { standing = true }, now = w.now + STANCE_TICK_MS })
+  engine.tick(e, w2, s, io)
+  check(io.has("/attack on"), "the next fight attacks at once")
+end)
+
+case("engine: reposition, a mob out of reach while the player is ducked: not judged, nothing moves", function()
+  local s, e, io, w = reach_fight(nil, { distance = 25, x = 25 }, { me = { standing = false, ducking = true } })
+  io.clear()
+  run_for(e, w, s, io, REACH_LONG_MS)
+  eq(#sticks(io), 0, "no stick or walk: " .. table.concat(sticks(io), ", "))
+  check(not logged(e, "Cannot hit"), "no watchdog note")
+  check_reach_clean(e, "ducked")
+  -- Up again: the grace starts from then, not from the fight's start.
+  w.me.standing, w.me.ducking = true, false
+  run_for(e, w, s, io, REACH_GRACE_MS)
+  eq(#sticks(io), 0, "nothing within the grace after standing up")
+end)
+
+case("engine: a new fight target within the retry gap gets /attack on at once", function()
+  local s, e, io = setup({})
+  local a = fake.spawn({ id = 9, name = "a gnoll", distance = 10 })
+  local b = fake.spawn({ id = 10, name = "an orc", distance = 10 })
+  local w = fake.world({ haters = { a, b }, target = a, me = { standing = true } })
+  engine.tick(e, w, s, io)
+  check(io.has("/attack on"), "attacks the first")
+  io.clear()
+  -- The first dies with the other still on the player (no /attack off); the client turned auto attack off.
+  local w2 = fake.world({ haters = { b }, target = b, me = { standing = true }, now = w.now + STANCE_TICK_MS })
+  engine.tick(e, w2, s, io)
+  check(not io.has("/attack off"), "no /attack off with a hater left")
+  check(io.has("/attack on"), "the new target: /attack on at once")
+end)
