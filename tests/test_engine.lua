@@ -469,3 +469,145 @@ case("engine: an NPC's pet on you is fought, even at zero percent", function()
   engine.tick(e, fake.world({ haters = { pet } }), s, io)
   check(io.has("/target id 30"), "targets the pet on us")
 end)
+
+local function count(io, line)
+  local n = 0
+  for _, l in ipairs(io.lines) do if l == line then n = n + 1 end end
+  return n
+end
+
+case("engine: a cast holds the stick until it is over, then lets it go on", function()
+  local s, e, io = setup({ spells = { { name = "Flame Lick", target = "enemy" } } })
+  local mob = fake.spawn({ id = 9, distance = 12 })
+  local w = fake.world({ haters = { mob }, target = mob,
+    spells = { ["Flame Lick"] = { gem = 2, ready = true, range = 200, cast_time = 2000 } } })
+  w.can_hold = true
+  engine.tick(e, w, s, io)
+  check(io.has("/stick id 9"), "sticks")
+  check(io.has("/cast 2"), "casts")
+  local pause_at, cast_at
+  for k, l in ipairs(io.lines) do
+    if l == "/stick pause" then pause_at = k elseif l == "/cast 2" then cast_at = k end
+  end
+  check(pause_at and cast_at and pause_at < cast_at, "held before the cast")
+  -- Casting: still held, no new stick on a new target meanwhile.
+  io.clear()
+  w.me.casting = true
+  local other = fake.spawn({ id = 10, distance = 12, hp = 10 })
+  w.haters = { mob, other }
+  mob.dead = true
+  w.now = w.now + 500
+  engine.tick(e, w, s, io)
+  check(not io.has("/stick unpause"), "held while casting")
+  check(not io.has("/stick id 10"), "no new stick while held")
+  -- Over: let go.
+  io.clear()
+  w.me.casting = false
+  w.now = w.now + 1500
+  engine.tick(e, w, s, io)
+  eq(count(io, "/stick unpause"), 1, "let go once")
+end)
+
+case("engine: no hold for an instant cast, a bard, an older client, the setting off, or nothing moving", function()
+  local function try(opts)
+    local s, e, io = setup({ general = { still_to_cast = opts.setting ~= false, stick = opts.stick ~= false },
+      spells = { { name = "Nuke", target = "enemy" } } })
+    local mob = fake.spawn({ id = 9, distance = 12 })
+    local w = fake.world({ haters = { mob }, target = mob,
+      spells = { Nuke = { gem = 1, ready = true, range = 200, cast_time = opts.cast_time or 2000 } } })
+    w.can_hold = opts.can_hold ~= false
+    w.me.bard = opts.bard == true
+    engine.tick(e, w, s, io)
+    check(io.has("/cast 1"), "casts")
+    return io.has("/stick pause")
+  end
+  check(try({}), "held normally")
+  check(not try({ cast_time = 0 }), "instant: no hold")
+  check(not try({ bard = true }), "a bard: no hold")
+  check(not try({ can_hold = false }), "older client: no hold")
+  check(not try({ setting = false }), "setting off: no hold")
+  check(not try({ stick = false }), "no stick, no walk: nothing to hold")
+end)
+
+case("engine: a clicky with a cast time holds too", function()
+  local s, e, io = setup({ items = { { name = "Wand of Fire", kind = "item", target = "enemy" } } })
+  local mob = fake.spawn({ id = 9, distance = 12 })
+  local w = fake.world({ haters = { mob }, target = mob,
+    items = { ["Wand of Fire"] = { slot = 23, cast_time = 1500, range = 200 } } })
+  w.can_hold = true
+  engine.tick(e, w, s, io)
+  check(io.has("/useitem 23"), "clicks it")
+  check(io.has("/stick pause"), "held for it")
+end)
+
+case("engine: a cast that never starts is let go after the grace; the setting off still lets go", function()
+  local s, e, io = setup({ spells = { { name = "Nuke", target = "enemy" } } })
+  local mob = fake.spawn({ id = 9, distance = 12 })
+  local nuke = { gem = 1, ready = true, range = 200, cast_time = 2000 }
+  local w = fake.world({ haters = { mob }, target = mob, spells = { Nuke = nuke } })
+  w.can_hold = true
+  engine.tick(e, w, s, io)
+  check(io.has("/stick pause"), "held")
+  nuke.ready = false
+  io.clear()
+  w.now = w.now + 500
+  engine.tick(e, w, s, io)
+  check(not io.has("/stick unpause"), "the cast may still show: held through the grace")
+  s.general.still_to_cast = false
+  w.now = w.now + 1500
+  engine.tick(e, w, s, io)
+  eq(count(io, "/stick unpause"), 1, "let go once, the setting off or not")
+  eq(e.held, false, "no hold left")
+end)
+
+case("engine: a stick started mid-cast is held at once; a fight's /nav stop ends a walk's hold", function()
+  -- The player casts with nothing of Auto Combat's moving; then a mob comes.
+  local s, e, io = setup({})
+  local mob = fake.spawn({ id = 9, distance = 40 })
+  local w = fake.world({ haters = { mob }, target = mob })
+  w.can_hold = true
+  w.me.casting = true
+  engine.tick(e, w, s, io)
+  local stick_at, pause_at
+  for k, l in ipairs(io.lines) do
+    if l == "/stick id 9" then stick_at = k elseif l == "/stick pause" then pause_at = k end
+  end
+  check(stick_at and pause_at and stick_at < pause_at, "the stick, then held")
+
+  -- Hunter walking to a mob, the player casting: held; the mob comes on, the fight stops the walk and sticks.
+  local s2, e2, io2 = setup({ mode = "hunter" })
+  local w2 = fake.world({})
+  w2.can_hold = true
+  e2.nav = "mob"
+  w2.me.casting = true
+  engine.tick(e2, w2, s2, io2)
+  check(io2.has("/stick pause"), "the walk is held")
+  io2.clear()
+  local mob2 = fake.spawn({ id = 11, distance = 30 })
+  w2.haters, w2.target, w2.target_id = { mob2 }, mob2, 11
+  w2.now = w2.now + 200
+  engine.tick(e2, w2, s2, io2)
+  check(io2.has("/nav stop"), "the walk stops")
+  check(io2.has("/stick id 11"), "the stick starts, not skipped for a stale hold")
+  check(io2.has("/stick pause"), "and is held again for the cast")
+  -- The cast over: let go.
+  io2.clear()
+  w2.me.casting = false
+  w2.now = w2.now + 1500
+  engine.tick(e2, w2, s2, io2)
+  eq(count(io2, "/stick unpause"), 1, "let go")
+end)
+
+case("engine: the player's own cast holds the walk too; a pause ends the hold", function()
+  local s, e, io = setup({ mode = "assist", assist = { follow = true } })
+  local w = fake.world({})
+  w.can_hold = true
+  e.nav = "assist"
+  w.me.casting = true
+  engine.tick(e, w, s, io)
+  check(io.has("/stick pause"), "held for the player's cast")
+  io.clear()
+  engine.pause(e, io)
+  check(io.has("/nav stop"), "the walk stops")
+  eq(e.held, false, "no hold left")
+end)

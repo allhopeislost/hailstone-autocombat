@@ -10,6 +10,8 @@ local M = {}
 local CONS = { GREY = "grey", GREEN = "green", ["LIGHT BLUE"] = "lightblue", BLUE = "blue", WHITE = "white",
   YELLOW = "yellow", RED = "red" }
 
+local BARD = 8 -- the class id: a bard sings on the move
+
 local function pct(v) return tonumber(v) or 100 end
 
 -- Someone's pet, a swarm pet among them. A swarm pet (an animated corpse, a necromancer's skeletons, a wizard's
@@ -91,6 +93,7 @@ local function me_table(me, haters)
     hp = pct(me.PctHPs()), mana = pct(me.PctMana()), endurance = pct(me.PctEndurance()),
     current_mana = tonumber(me.CurrentMana()) or 0,
     casting = me.Casting() ~= nil,
+    bard = tonumber(me.Class.ID()) == BARD, -- sings on the move; songs count as a cast
     moving = me.Moving() == true,
     sitting = me.Sitting() == true,
     feigned = me.Feigning() == true,
@@ -257,6 +260,8 @@ function M.read(settings, allowed, faction_lookup)
   if pet() and (tonumber(pet.ID()) or 0) ~= 0 then w.pet = spawn_by_id(pet.ID()) end
   w.group, w.assist = group_tables(settings)
   w.nav_active = mq.TLO.Navigation.Active() == true
+  -- /stick pause and unpause (Hailstone 0.7.4-beta), which came with Stick.Stopped: a boolean there, nothing before.
+  w.can_hold = type(mq.TLO.Stick.Stopped()) == "boolean"
   w.zone = mq.TLO.Zone.ShortName() or ""
   function w.mob_con(id, name)
     return faction_lookup and faction_lookup(id, w.zone, w.now, name) or nil

@@ -21,6 +21,7 @@ local FACE_MS = 1000          -- how often a fight target is faced when not stic
 local ASSIST_MS = 1500        -- how often /assist asks again while there is nothing to fight
 local LOOK_MS = 1000          -- hunter: how often it looks for a mob
 local SIT_RETRY_MS = 3000     -- resting: how often /sit is sent again while the player is not sitting yet
+local HOLD_GRACE_MS = 1500    -- a hold made for a cast stays at least this long, for a cast the server starts late
 
 function M.new()
   return {
@@ -32,6 +33,8 @@ function M.new()
     consider = nil,      -- hunter: { id, zone, sent } silent packet pending for a candidate
     skip = {},           -- hunter: id -> until (ms)
     stick_id = 0,        -- the spawn /stick was given
+    held = false,        -- Auto Combat's /stick and walk are held (/stick pause) until the cast is over
+    held_at = -1e9,      -- when the hold was made
     nav = nil,           -- what /nav was sent to ("camp", "mob", "assist")
     sat = false,         -- Auto Combat sat the player down
     pet_sent = {},       -- fight targets the pet was sent on
@@ -64,6 +67,25 @@ local function stop_moving(e, io)
     io.cmd('/nav stop')
     e.nav = nil
   end
+  e.held = false -- a stop ends the hold with what it held
+end
+
+-- Stand still to cast: while a cast with a cast time goes, Auto Combat's /stick and walk are held where they are
+-- (/stick pause holds both), so moving does not interrupt it; they go on once the cast is over. Held just before its
+-- own cast, and as soon as the player is seen casting one of their own. Not for a bard (songs are sung on the move and
+-- never end), and only on a client that has /stick pause (world.can_hold).
+local function hold(e, world, s, io)
+  if e.held or not s.general.still_to_cast or not world.can_hold or world.me.bard then return end
+  if e.stick_id == 0 and not e.nav then return end
+  io.cmd('/stick pause')
+  e.held, e.held_at = true, world.now
+end
+
+-- Let go once the cast is over; not within HOLD_GRACE_MS of the hold (the cast may not show yet).
+local function release(e, world, io)
+  if not e.held or world.me.casting or world.now - e.held_at < HOLD_GRACE_MS then return end
+  io.cmd('/stick unpause')
+  e.held = false
 end
 
 -- Stops what Auto Combat started: its walk or /stick, the auto attack it turned on, the pet it sent (/pet back off).
@@ -186,6 +208,7 @@ local function fire(e, list, i, row, to, world, io, s)
     io.delay(100)
   end
   local ok
+  if (spell and (spell.cast_time or 0) > 0) or (item and (item.cast_time or 0) > 0) then hold(e, world, s, io) end
   if row.kind == "spell" then
     io.cmd('/cast ' .. spell.gem)
     ok = true
@@ -301,6 +324,7 @@ local function fight(e, world, s, io, f)
   if e.nav then
     io.cmd('/nav stop')
     e.nav = nil
+    e.held = false -- the stop ended the hold with the walk
   end
   -- Partial: the player's own target; the others: target it.
   if world.target_id ~= f.id then
@@ -314,7 +338,8 @@ local function fight(e, world, s, io, f)
   end
   local partial = s.mode == "manual" and s.style == "partial"
   if s.general.stick and not partial then
-    if e.stick_id ~= f.id then
+    -- A new /stick would end the hold: it waits until the cast is over.
+    if e.stick_id ~= f.id and not e.held then
       local words = '/stick id ' .. f.id
       if s.general.stick_distance > 0 then words = words .. ' ' .. s.general.stick_distance end
       if s.general.behind then words = words .. ' behind' end
@@ -325,6 +350,8 @@ local function fight(e, world, s, io, f)
     io.cmd('/face fast')
     e.last_face = world.now
   end
+  -- A stick started while a cast goes: held at once.
+  if world.me.casting then hold(e, world, s, io) end
   if s.general.attack and not world.me.combat and (t.distance or 999) <= (t.max_range or 14) + 10 then
     io.cmd('/attack on')
     e.attack_on = true
@@ -618,6 +645,8 @@ function M.tick(e, world, s, io)
   if world.allowed[s.mode] == false then
     return M.pause(e, io, "this server does not allow " .. s.mode .. " mode")
   end
+  release(e, world, io)
+  if me.casting then hold(e, world, s, io) end
   world.fighting = false
   local f = fight_target(e, world, s)
   if f then return fight(e, world, s, io, f) end
