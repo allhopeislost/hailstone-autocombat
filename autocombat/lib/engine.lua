@@ -625,6 +625,13 @@ local function kept_fix(e, s, f)
   return reach_ladder.fix(e.reach)
 end
 
+-- Whether the watchdog works on fight target f: it is moving the player for it, or holds a fix for it. Auto attack
+-- may then go on beyond the attack range, so the swings can tell whether the mob can be hit after all.
+local function reach_fixing(e, s, f)
+  if not s.general.reposition or e.reach_id ~= f.id then return false end
+  return e.reach_busy or reach_ladder.fix(e.reach) ~= nil
+end
+
 -- Whether the watchdog's mesh walk to fight target f runs. A walk to another mob, or one the ladder no longer drives
 -- (reposition or stick turned off, pet hunt turned on, Manual partial), is forgotten; fight() then stops the client's
 -- walk.
@@ -830,7 +837,7 @@ local function fight(e, world, s, io, f)
   end
   -- A stick started while a cast goes: held at once.
   if world.me.casting then hold(e, world, s, io) end
-  if s.general.attack and not world.me.combat and in_attack_range(world.me, t) then
+  if s.general.attack and not world.me.combat and (in_attack_range(world.me, t) or reach_fixing(e, s, f)) then
     io.cmd('/attack on')
     e.attack_on = true
   end

@@ -46,11 +46,12 @@ local function swung_recently(f, ev, now)
   return ev ~= nil and within(ev.swing[f.id], now, M.HIT_WINDOW_MS)
 end
 
--- Rule 2: moments in which a missing swing says nothing.
+-- Rule 2: moments in which nothing is judged. Auto attack that is not on yet does not count here: the engine only
+-- turns it on within the attack range, so a mob too far or too high from the start must still be judged on its
+-- geometry. Only the swing based "silent" waits for auto attack (see silent()).
 local function not_judged(me, now, ctx)
   if me.casting or me.feigned or me.dead then return true end
-  if ctx.fight_since == nil or now - ctx.fight_since < M.GRACE_MS then return true end
-  return ctx.melee and not me.combat
+  return ctx.fight_since == nil or now - ctx.fight_since < M.GRACE_MS
 end
 
 local function told_far(f, ev, now)

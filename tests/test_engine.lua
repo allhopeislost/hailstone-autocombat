@@ -1571,6 +1571,55 @@ case("engine: reposition, a mob too far that stays out of reach: closer, then th
   check(logged(e, "Cannot hit a gnoll (too far): trying the other side"), "says so: " .. e.last)
 end)
 
+-- A mob high up a steep hill: close on the flat, but the 3D distance is past the attack range, so a fight that starts
+-- with auto attack off does not turn it on by itself.
+local REACH_HILL = { distance = 10, x = 10, z = 30 }
+
+case("engine: reposition, a cold start on a steep hill: closer after the wait, then auto attack goes on", function()
+  local s, e, io, w = reach_fight(nil, REACH_HILL, { me = { combat = false } })
+  check(not io.has("/attack on"), "no auto attack out of the attack range")
+  io.clear()
+  run_for(e, w, s, io, REACH_FIRST_MS - REACH_TICK_MS)
+  eq(#sticks(io), 0, "nothing before reposition_after")
+  check(not io.has("/attack on"), "still no auto attack")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer")
+  check(logged(e, "Cannot hit a gnoll (too far above or below): moving closer"), "says why: " .. e.last)
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/attack on"), "auto attack while repositioning")
+  -- The swings land: the closer stick is the fix, and it keeps auto attack allowed after the repositioning.
+  w.me.combat = true
+  w.reach = { known = true, swing = {}, told_far = {} }
+  run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
+  eq(reach_ladder.fix(e.reach) and reach_ladder.fix(e.reach).distance, 3, "the closer stick is kept")
+  eq(e.reach_busy, false, "no longer repositioning")
+  w.me.combat = false
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS, function(x) x.reach.swing[9] = x.now end)
+  check(io.has("/attack on"), "auto attack again with the fix")
+end)
+
+case("engine: reposition, a cold start far beyond stick range: the walk first, with auto attack", function()
+  local far = reach_ladder.FAR_WALK_DISTANCE + 10
+  local s, e, io, w = reach_fight(nil, { distance = far, x = far }, { me = { combat = false } })
+  io.clear()
+  run_for(e, w, s, io, REACH_FIRST_MS)
+  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE, "walks first")
+  check(not io.has("/attack on"), "no auto attack before the walk")
+  io.clear()
+  run_for(e, w, s, io, REACH_TICK_MS)
+  check(io.has("/attack on"), "auto attack while walking up")
+end)
+
+case("engine: reposition off, a cold start on a steep hill: no auto attack and no watchdog", function()
+  local s, e, io, w = reach_fight({ general = {} }, REACH_HILL, { me = { combat = false } })
+  run_for(e, w, s, io, REACH_LONG_MS)
+  check(not io.has("/attack on"), "no auto attack out of the attack range")
+  eq(table.concat(sticks(io), ", "), "/stick id 9", "only the normal stick")
+  check(not logged(e, "Cannot hit"), "no watchdog note")
+end)
+
 case("engine: reposition, a swing after the closer stick ends it and keeps that stick for the mob", function()
   local s, e, io, w = reach_fixed()
   run_for(e, w, s, io, reach_ladder.RETRY_MS * 2, function(x) x.reach.swing[9] = x.now end)

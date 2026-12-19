@@ -98,9 +98,26 @@ case("reach_verdict: not judged while casting, feigned, dead, in grace or before
   local unknown = ctx()
   unknown.fight_since = nil
   eq(verdict.assess(me(), bad, nil, NOW, CFG, unknown), "ok", "unknown fight start")
-  eq(verdict.assess(me({ combat = false }), bad, nil, NOW, CFG, ctx()), "ok", "auto attack not on yet")
+  eq(verdict.assess(me({ combat = false }), bad, nil, NOW, CFG, ctx({ fight_since = NOW - verdict.GRACE_MS + 1 })),
+    "ok", "grace before auto attack")
   eq(verdict.assess(me({ combat = false }), bad, nil, NOW, CFG, ctx({ melee = false })), "sight",
     "no auto attack expected")
+end)
+
+case("reach_verdict: auto attack not on yet still judges the geometry after the grace", function()
+  local off = me({ combat = false })
+  local limit = verdict.MIN_MELEE_RANGE + verdict.RANGE_PAD + verdict.FAR_SLACK
+  eq(verdict.assess(off, mob({ los = false }), nil, NOW, CFG, ctx()), "sight", "no sight")
+  eq(verdict.assess(off, mob({ x = limit + 1, distance = limit + 1 }), nil, NOW, CFG, ctx()), "far", "too far")
+  eq(verdict.assess(off, mob({ x = 10, distance = 10, z = 20 }), nil, NOW, CFG, ctx()), "height", "steep hill")
+  eq(verdict.assess(off, mob(), nil, NOW, CFG, ctx()), "ok", "otherwise fine")
+  eq(verdict.assess(off, mob({ los = false }), nil, NOW, CFG, ctx({ closing = true })), "closing", "closing in")
+end)
+
+case("reach_verdict: silent still needs auto attack on", function()
+  local ev = evidence(true)
+  eq(verdict.assess(me({ combat = false }), mob(), ev, NOW, CFG, ctx()), "ok", "auto attack off, no swings")
+  eq(verdict.assess(me(), mob(), ev, NOW, CFG, ctx()), "silent", "auto attack on, no swings")
 end)
 
 case("reach_verdict: a bad verdict while closing in is closing; ok stays ok", function()
