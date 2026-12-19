@@ -1,0 +1,98 @@
+local profiles = require('lib.profiles')
+local settings = require('lib.settings')
+
+local R, D = settings.repair, settings.defaults
+
+case("profiles: an old settings file becomes the one profile Default", function()
+  local st = profiles.load({ mode = "hunter", spells = { { name = "A" } } }, R)
+  eq(st.active, "Default", "in use")
+  eq(#st.order, 1, "one")
+  eq(profiles.current(st).mode, "hunter", "its settings kept")
+  eq(profiles.current(st).spells[1].name, "A", "its rows kept")
+  eq(profiles.load(nil, R).active, "Default", "no file: Default")
+end)
+
+case("profiles: saved and loaded again; a bad file is repaired", function()
+  local st = profiles.load(nil, R)
+  assert(profiles.create(st, "Raid", "Default", { settings = true }, D, R))
+  local back = profiles.load(profiles.save(st), R)
+  eq(back.active, "Raid", "the one in use")
+  eq(table.concat(back.order, ","), "Default,Raid", "the order")
+  local odd = profiles.load({ profiles = { B = { mode = "assist" }, A = {}, [3] = {}, C = "x" }, order = { "B", "B", 7 },
+    active = "Gone" }, R)
+  eq(table.concat(odd.order, ","), "B,A", "the listed first, then the rest by name; no doubles, no junk")
+  eq(odd.active, "B", "an unknown active: the first")
+  eq(odd.profiles.B.mode, "assist", "repaired, kept")
+end)
+
+case("profiles: a new one starts from the defaults, or copies the chosen parts", function()
+  local st = profiles.load({ mode = "hunter", general = { attack = false }, spells = { { name = "A" } },
+    abilities = { { name = "Kick", kind = "skill" } } }, R)
+  assert(profiles.create(st, "Empty", nil, nil, D, R))
+  eq(st.active, "Empty", "switched to it")
+  eq(profiles.current(st).mode, "manual", "defaults")
+  eq(#profiles.current(st).spells, 0, "no rows")
+  assert(profiles.create(st, "Half", "Default", { settings = true, spells = true }, D, R))
+  local h = profiles.current(st)
+  eq(h.mode, "hunter", "settings copied")
+  eq(h.general.attack, false, "deep")
+  eq(h.spells[1].name, "A", "spells copied")
+  eq(#h.abilities, 0, "abilities not ticked: none")
+  h.spells[1].name = "Changed"
+  eq(st.profiles.Default.spells[1].name, "A", "a separate copy")
+  assert(profiles.create(st, "Rows", "Default", { spells = true }, D, R))
+  eq(profiles.current(st).mode, "manual", "settings not ticked: defaults")
+end)
+
+case("profiles: names are trimmed, unique (any case), not empty or too long; at most MAX", function()
+  local st = profiles.load(nil, R)
+  eq(select(2, profiles.create(st, "  ", nil, nil, D, R)), "Give it a name.", "empty")
+  eq(select(2, profiles.create(st, "default", nil, nil, D, R)), "There is a profile with that name.", "taken")
+  eq(select(2, profiles.create(st, string.rep("x", profiles.NAME_MAX + 1), nil, nil, D, R)) ~= nil, true, "too long")
+  assert(profiles.create(st, "  Raid  ", nil, nil, D, R))
+  eq(st.order[2], "Raid", "trimmed")
+  for i = 3, profiles.MAX do assert(profiles.create(st, "P" .. i, nil, nil, D, R)) end
+  eq(select(2, profiles.create(st, "One more", nil, nil, D, R)), "At most " .. profiles.MAX .. " profiles.", "full")
+end)
+
+case("profiles: rename keeps the place and the one in use; delete never the last", function()
+  local st = profiles.load(nil, R)
+  assert(profiles.create(st, "Raid", nil, nil, D, R))
+  assert(profiles.rename(st, "Raid", "Big raid"))
+  eq(st.active, "Big raid", "still in use")
+  eq(st.order[2], "Big raid", "same place")
+  assert(profiles.rename(st, "Big raid", "big RAID"), "a change of case of itself is fine")
+  eq(select(2, profiles.rename(st, "big RAID", "Default")), "There is a profile with that name.", "taken")
+  assert(profiles.delete(st, "big RAID"))
+  eq(st.active, "Default", "the one before takes over")
+  eq(select(2, profiles.delete(st, "Default")), "The last profile cannot be deleted.", "the last")
+  assert(profiles.create(st, "B", nil, nil, D, R))
+  assert(profiles.select(st, "Default"))
+  assert(profiles.delete(st, "Default"))
+  eq(st.active, "B", "the first deleted: the next takes over")
+  eq(select(2, profiles.select(st, "Nope")) ~= nil, true, "unknown")
+end)
+
+case("profiles: load keeps at most MAX and only names the window can show", function()
+  local t = { profiles = {}, order = "junk", active = 5 }
+  for i = 1, profiles.MAX + 5 do t.profiles[string.format("P%02d", i)] = {} end
+  t.profiles["a##b"], t.profiles["bad\tname"], t.profiles[string.rep("x", profiles.NAME_MAX + 1)] = {}, {}, {}
+  local st = profiles.load(t, R)
+  eq(#st.order, profiles.MAX, "at most MAX")
+  eq(st.active, "P01", "an odd active: the first")
+  for _, n in ipairs(st.order) do eq(n:find("##", 1, true) == nil and n:find("%c") == nil and #n <= profiles.NAME_MAX,
+    true, "a name the window can show: " .. n) end
+end)
+
+case("profiles: control characters and ## are refused; delete in the middle; rename onto another's case", function()
+  local st = profiles.load(nil, R)
+  eq(select(2, profiles.create(st, "a\tb", nil, nil, D, R)), "No control characters.", "control")
+  eq(select(2, profiles.create(st, "a##b", nil, nil, D, R)), "No ## in a name.", "##")
+  assert(profiles.create(st, "B", nil, nil, D, R))
+  assert(profiles.create(st, "C", nil, nil, D, R))
+  assert(profiles.select(st, "B"))
+  assert(profiles.delete(st, "B"))
+  eq(table.concat(st.order, ","), "Default,C", "the middle one gone")
+  eq(st.active, "Default", "the one before takes over")
+  eq(select(2, profiles.rename(st, "C", "DEFAULT")), "There is a profile with that name.", "another's name in any case")
+end)

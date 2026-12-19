@@ -1,6 +1,6 @@
 -- Auto Combat's windows for the Modern pack. The script (../../init.lua) keeps the settings and runs the fight; these
 -- show its state and edit the settings through the script's functions (hs.Plugin("autocombat"): state, settings,
--- set, set_rows, set_ignore, whitelist, command, catalog, row_for_spell, clickies, row_for_item).
+-- set, set_rows, set_ignore, whitelist, command, catalog, row_for_spell, clickies, row_for_item, profiles, profile).
 --   The compact window (opens with the script; /autocombat, or the EQ menu's Plugins > Auto Combat): the mode (Manual,
 --           Hunter, Assist; one the server turned off is greyed) and Manual's style (Full, Partial), Start / Pause,
 --           what it is doing and the last thing it did. Its gear opens the settings.
@@ -25,12 +25,16 @@ local SETTINGS_KEY = "AutoCombatSettingsWnd" -- the settings window
 local live = { P = nil, st = {} }
 local S = nil                    -- its settings, read again when they change (rev)
 local rev = -1
+local profs = nil                -- the profiles: { active, order, max, name_max }, read with the settings
+-- The profile dialogs: which is open ("new", "rename", "delete"), what is typed, and why the last try failed.
+local pd = { open = nil, name = "", copy = true, from = nil, parts = nil, err = nil }
 local cat = nil                  -- the conditions' catalog
 local PET_MIN, PET_REACH = 10, 140 -- pet hunt's distances, as lib/settings.lua (M.PET_MIN, M.PET_REACH) repairs them
 local sel = { spells = nil, abilities = nil, items = nil } -- the selected row of each page
 local imported = {}               -- the last import's count, by page
 local whitelist_text = ""            -- the unsubmitted manual NPC name
 local describe                   -- a condition as words (below)
+local profileBlock, profileDialogs, profileAction -- the profiles: the list, its dialogs, what they do (below)
 
 local MODES = { { "manual", "Manual" }, { "hunter", "Hunter" }, { "assist", "Assist" } }
 local STYLES = { { "full", "Full" }, { "partial", "Partial" } }
@@ -1419,6 +1423,8 @@ local function burnButton(x0, y0, x1, y1, s, on)
   return hit
 end
 
+local PROFILE_CHIP_W = 90 -- the widest profile name in the compact window's title row (design pixels)
+
 -- The compact window: the mode, Start / Pause, Burn and what it is doing.
 local function compactSize(s)
   return 380, S.mode == "manual" and 160 or 128
@@ -1442,6 +1448,31 @@ local function compact(x, y, w, h, s)
     T.Text(bx + 13 * s, y + 8 * s, "BURNING", BURN, T.font.small, nil, a)
   end
   if gearButton("##acgear", x + w - 44 * s, y + 4 * s, 18 * s, s, live.st.settings_open) then live.P.command("settings") end
+  -- the profile in use: click to switch (only shown when there is more than one)
+  if profs and #profs.order > 1 then
+    local name = T.Fit(profs.active or "", PROFILE_CHIP_W * s, T.font.small)
+    local tw, th = T.TextSize(name, T.font.small)
+    local cx1 = x + w - 52 * s
+    local cx0 = cx1 - tw - 22 * s
+    local cy0, cy1 = y + 6 * s, y + 8 * s + th + 4 * s
+    local hit = T.Hit("##acprofchip", cx0, cy0, cx1, cy1)
+    local a = C.accent
+    ui.DrawRectFilled(cx0, cy0, cx1, cy1, a[1], a[2], a[3], ui.IsItemHovered() and 0.22 or 0.12, (cy1 - cy0) / 2)
+    T.Text(cx0 + 8 * s, cy0 + 2 * s, name, C.text, T.font.small)
+    ui.DrawTriangleFilled(cx1 - 12 * s, cy0 + (cy1 - cy0) / 2 - 2 * s, cx1 - 6 * s, cy0 + (cy1 - cy0) / 2 - 2 * s,
+      cx1 - 9 * s, cy0 + (cy1 - cy0) / 2 + 2 * s, C.muted[1], C.muted[2], C.muted[3], 1)
+    if ui.IsItemHovered() then ui.SetTooltip("Profile: click to switch") end
+    if hit then ui.OpenPopup("##acprofpop") end
+    if ui.BeginPopup("##acprofpop") then
+      for _, n in ipairs(profs.order) do
+        if ui.Selectable(n .. "##acpq" .. n, n == profs.active) and n ~= profs.active then
+          profileAction("select", n)
+          ui.CloseCurrentPopup()
+        end
+      end
+      ui.EndPopup()
+    end
+  end
 
   -- the mode, and Manual's style
   local off = {}
@@ -1518,10 +1549,147 @@ local PAGES = {
 }
 local page = "spells"
 
+-- ---------------------------------------------------------------- profiles
+
+local PART_WORDS = { { "settings", "Settings" }, { "spells", "Spells" }, { "abilities", "Abilities" },
+  { "items", "Items" } }
+
+profileAction = function(what, a, b, c)
+  if not live.P then return false end
+  local r = live.P.profile(what, a, b, c) -- true, or why not
+  if r == true then
+    pd.open, pd.err = nil, nil
+    rev = -1 -- read the settings (and the profiles) again
+    return true
+  end
+  pd.err = tostring(r or "That did not work.")
+  return false
+end
+
+local function openDialog(kind)
+  local cur = profs and profs.active or ""
+  pd.open, pd.err = kind, nil
+  pd.name = kind == "rename" and cur or ""
+  pd.copy, pd.from = true, cur
+  pd.parts = { settings = true, spells = true, abilities = true, items = true }
+  pd.want_open = true
+end
+
+-- The profile in use, a list to switch, and New / Rename / Delete (the dialogs below).
+profileBlock = function(x, y, w, s)
+  T.Text(x + 2 * s, y, "Profile", C.faint, T.font.small)
+  local _, th = T.TextSize("Ag", T.font.small)
+  ui.SetCursorScreenPos(x, y + th + 4 * s)
+  ui.SetNextItemWidth(w)
+  local cur = profs and profs.active or "Default"
+  if ui.BeginCombo("##acprofile", cur, 0) then
+    for _, n in ipairs(profs and profs.order or {}) do
+      if ui.Selectable(n .. "##acp" .. n, n == cur) and n ~= cur then profileAction("select", n) end
+    end
+    ui.Separator()
+    local full = profs and profs.max and #profs.order >= profs.max
+    if full then ui.BeginDisabled(true) end
+    if ui.Selectable("+ New profile...##acpnew", false) then openDialog("new") end
+    if full then ui.EndDisabled() end
+    if ui.Selectable("Rename...##acpren", false) then openDialog("rename") end
+    local last = not profs or #profs.order <= 1
+    if last then ui.BeginDisabled(true) end
+    if ui.Selectable("Delete...##acpdel", false) then openDialog("delete") end
+    if last then ui.EndDisabled() end
+    ui.EndCombo()
+  end
+  tip("Each profile has its own settings on every page. Switching takes effect at once.")
+end
+
+local function dialogError()
+  if pd.err then
+    local d = C.danger
+    ui.PushTextWrapPos(0)
+    ui.TextColored(d[1], d[2], d[3], 1, pd.err)
+    ui.PopTextWrapPos()
+  end
+end
+
+local function dialogButtons(okLabel, s)
+  ui.Dummy(0, 6 * s)
+  local cancel = ui.Button("Cancel##acpcancel")
+  ui.SameLine()
+  local ok = ui.Button(okLabel)
+  if cancel then pd.open = nil ui.CloseCurrentPopup() end
+  return ok
+end
+
+-- The New, Rename and Delete dialogs (modal), opened from the profile list.
+profileDialogs = function(s)
+  local titles = { new = "New profile##acpdlg", rename = "Rename profile##acpdlg", delete = "Delete profile##acpdlg" }
+  local title = titles[pd.open or ""]
+  if not title then return end
+  if pd.want_open then
+    ui.OpenPopup(title)
+    pd.want_open = false
+  end
+  local visible, still = ui.BeginPopupModal(title, true, ui.WindowFlags and ui.WindowFlags.AlwaysAutoResize or 0)
+  if not visible then
+    if not pd.want_open then pd.open = nil end -- closed (the X or Esc)
+    return
+  end
+  local cur = profs and profs.active or ""
+  if pd.open == "new" or pd.open == "rename" then
+    note("Name")
+    if ui.IsWindowAppearing() then ui.SetKeyboardFocusHere(0) end
+    ui.SetNextItemWidth(260 * s)
+    local text, typed = ui.InputTextWithHint("##acpname", "Raid, Solo, ...", pd.name, (profs and profs.name_max or 0) + 1)
+    if typed then pd.name, pd.err = text, nil end
+  end
+  if pd.open == "new" then
+    ui.Dummy(0, 4 * s)
+    note("Start with")
+    local v = check("Default settings (empty rows)##acpdef", not pd.copy)
+    if v ~= nil then pd.copy = not v end
+    v = check("A copy of##acpcopy", pd.copy)
+    if v ~= nil then pd.copy = v end
+    if pd.copy then
+      ui.SameLine()
+      ui.SetNextItemWidth(150 * s)
+      if ui.BeginCombo("##acpfrom", pd.from or cur, 0) then
+        for _, n in ipairs(profs and profs.order or {}) do
+          if ui.Selectable(n .. "##acpf" .. n, n == pd.from) then pd.from = n end
+        end
+        ui.EndCombo()
+      end
+      for i, p in ipairs(PART_WORDS) do
+        if i > 1 then ui.SameLine() end
+        local pv = check(p[2] .. "##acpp" .. p[1], pd.parts[p[1]] == true)
+        if pv ~= nil then pd.parts[p[1]] = pv end
+      end
+      note("The copy is separate: changing one later does not change the other.")
+    end
+    dialogError()
+    if dialogButtons("Create and switch##acpok", s) then
+      if profileAction("create", pd.name, pd.copy and (pd.from or cur) or nil, pd.copy and pd.parts or nil) then
+        ui.CloseCurrentPopup()
+      end
+    end
+  elseif pd.open == "rename" then
+    dialogError()
+    if dialogButtons("Rename##acpok", s) and profileAction("rename", cur, pd.name) then ui.CloseCurrentPopup() end
+  else
+    ui.PushTextWrapPos(340 * s)
+    ui.Text("Delete the profile " .. cur .. "? Its settings on every page are gone for good.")
+    ui.PopTextWrapPos()
+    dialogError()
+    if dialogButtons("Delete##acpok", s) and profileAction("delete", cur) then ui.CloseCurrentPopup() end
+  end
+  ui.EndPopup()
+end
+
+local PROFILE_H = 62 -- the profile block at the top of the sidebar (design pixels)
+
 local function sidebar(x, y, w, h, s)
   ui.DrawRectFilled(x, y, x + w, y + h, C.inset[1], C.inset[2], C.inset[3], C.inset[4] * 0.6, 8 * s)
+  profileBlock(x + 8 * s, y + 8 * s, w - 16 * s, s)
   local rowH = 30 * s
-  local yy = y + 8 * s
+  local yy = y + (PROFILE_H + 8) * s
   for _, p in ipairs(PAGES) do
     local x0, x1 = x + 6 * s, x + w - 6 * s
     local hit = T.Hit("##acpage" .. p[1], x0, yy, x1, yy + rowH)
@@ -1555,6 +1723,7 @@ local function sidebar(x, y, w, h, s)
 end
 
 local function settingsBody(x, y, w, h, s)
+  profileDialogs(s)
   local sideW = 150 * s
   sidebar(x, y, sideW, h, s)
   local cx = x + sideW + 14 * s
@@ -1591,6 +1760,7 @@ ui.window("Auto Combat", function()
   if not live.st.open and not live.st.settings_open then return end
   if live.st.rev ~= rev or not S then
     S = live.P.settings()
+    profs = live.P.profiles and live.P.profiles() or nil
     rev = live.st.rev
   end
   cat = cat or live.P.catalog()

@@ -90,6 +90,14 @@ local function stop_moving(e, io)
   e.held = false -- a stop ends the hold with what it held
 end
 
+-- A different profile owns its own hunt and movement, including an assist follow.
+function M.change_profile(e, io)
+  stop_moving(e, io)
+  e.hunt, e.nav_mob, e.engage_id, e.engage_since = nil, nil, 0, nil
+  e.consider, e.last_look, e.last_assist = nil, -1e9, -1e9
+  e.skip = {}
+end
+
 -- Stand still to cast: while a cast with a cast time goes, Auto Combat's /stick and walk are held where they are
 -- (/stick pause holds both), so moving does not interrupt it; they go on once the cast is over. Held just before its
 -- own cast, and as soon as the player is seen casting one of their own. Not for a bard (songs are sung on the move and
