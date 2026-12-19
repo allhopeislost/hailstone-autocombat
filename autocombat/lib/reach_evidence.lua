@@ -1,5 +1,5 @@
--- Reach evidence from packets, not chat text: when did I last swing or cast at
--- a mob (OP_Damage), and when did the client last say my target is too far
+-- Reach evidence from packets, not chat text: when did I last swing at a mob in
+-- melee (OP_Damage), and when did the client last say my target is too far
 -- away (OP_SimpleMessage). Pure module; init.lua registers the handlers.
 local M = {}
 
@@ -14,6 +14,49 @@ local DAMAGE_SIZE = 30
 local DAMAGE_HEADER = "<I2I2"
 local MESSAGE_MIN_SIZE = 4
 local MESSAGE_HEADER = "<I4"
+local DAMAGE_TYPE_OFFSET = 5 -- 1-based position of the u8 type after u16 target, u16 source
+local DAMAGE_TYPE_FORMAT = "<I1"
+
+-- The OP_Damage types that prove a melee swing of mine reached the target from
+-- where I stand. Values: eq_constants.h SkillDamageTypes as listed in Hailstone
+-- src/net/zone_packets.h (CombatDamage) and docs/protocol/rof2-packets.md note 2;
+-- the same melee set as Hailstone-headless tools/headless/attack_evidence.h
+-- kMeleeDamageTypes. Hit (> 0), miss (0) and avoidance (-1 block .. -6 rune)
+-- all count: the server only resolves a swing that is in range.
+M.DAMAGE_TYPE = {
+  CRUSH = 0,
+  SLASH = 1,
+  HAND_TO_HAND = 4,
+  ARCHERY = 7,
+  BACKSTAB = 8,
+  BASH = 10,
+  STRIKE = 21,
+  STRIKE_ALT = 23,
+  KICK = 30,
+  PIERCE = 36,
+  THROW = 51,
+  FRENZY = 74,
+  SPELL = 231,
+}
+local T = M.DAMAGE_TYPE
+M.MELEE_TYPES = {
+  [T.CRUSH] = true, [T.SLASH] = true, [T.HAND_TO_HAND] = true, [T.BACKSTAB] = true,
+  [T.BASH] = true, [T.STRIKE] = true, [T.STRIKE_ALT] = true, [T.KICK] = true,
+  [T.PIERCE] = true, [T.FRENZY] = true,
+}
+-- Not counted:
+-- * ARCHERY and THROW: ranged, they land far beyond melee reach.
+-- * SPELL (231): the packet cannot tell a fresh cast from anything else. A cast
+--   lands as {type 231, the spell id, damage 0 for a detrimental landing}
+--   (rof2-packets.md, the cast sequence), so neither spell_id nor the damage
+--   sign marks a nuke apart from a DoT landing; and even a true nuke proves
+--   spell range and line of sight, not melee reach.
+-- * Anything else, among it the environmental types 0xf3..0xfd (Hailstone
+--   docs/mechanics.md "Environmental hits") and types above 231.
+-- Assumptions, not verifiable from the client sources: stock EQEmu sends no
+-- OP_Damage for a DoT tick (Mob::CommonDamage skips it for buff ticks), and a
+-- damage shield arrives with a spell (casting skill) type, never a melee type.
+-- Should either arrive as a melee type it would still count.
 
 function M.new() return { swing = {}, told_far = {}, known = false } end
 
@@ -33,12 +76,14 @@ local function store(times, id, now)
   times[id] = now
 end
 
--- Called for every OP_Damage. Hits and misses both count as a swing. Always
--- returns false: true would drop the packet in the client.
+-- Called for every OP_Damage. Only my melee types count (M.MELEE_TYPES); hits,
+-- misses and avoided blows alike. Always returns false: true would drop the
+-- packet in the client.
 function M.record_damage(ev, data, my_id, now)
   if type(data) ~= "string" or #data < DAMAGE_SIZE or not valid_id(my_id) then return false end
   local target, source = string.unpack(DAMAGE_HEADER, data)
-  if source == my_id and valid_id(target) then store(ev.swing, target, now) end
+  local kind = string.unpack(DAMAGE_TYPE_FORMAT, data, DAMAGE_TYPE_OFFSET)
+  if source == my_id and valid_id(target) and M.MELEE_TYPES[kind] then store(ev.swing, target, now) end
   return false
 end
 

@@ -3,15 +3,20 @@ local evidence = require('lib.reach_evidence')
 local ME = 21
 local OTHER = 33
 local MOB = 7
-local DAMAGE_TYPE = 1
+local DAMAGE_TYPE = evidence.DAMAGE_TYPE.SLASH
 local SPELL_NONE = 0
 local DAMAGE = 12
+local SPELL_ID = 93
+local MISS = 0
+local BLOCK = -1
+local ENV_FALL = 0xfc
+local ABOVE_SPELL = 232
 local TAIL = string.rep("\0", 30 - 13) -- pad to the 30-byte RoF2 OP_Damage
 local OTHER_MESSAGE = 125
 local MESSAGE_COLOR = 15
 
-local function damage(target, source)
-  return string.pack("<I2I2I1I4i4", target, source, DAMAGE_TYPE, SPELL_NONE, DAMAGE) .. TAIL
+local function damage(target, source, kind, spell_id, amount)
+  return string.pack("<I2I2I1I4i4", target, source, kind or DAMAGE_TYPE, spell_id or SPELL_NONE, amount or DAMAGE) .. TAIL
 end
 
 local function message(string_id)
@@ -114,4 +119,42 @@ case("reach_evidence: live_ids holds the haters and the target", function()
   evidence.forget(ev, evidence.live_ids({ haters = { { id = MOB } }, target_id = 0 }))
   eq(ev.swing[MOB], 1000, "hater swing kept")
   eq(ev.swing[OTHER + 1], nil, "gone spawn forgotten")
+end)
+
+case("reach_evidence: every melee type counts, hit, miss or avoided", function()
+  local at = 1000
+  for kind in pairs(evidence.MELEE_TYPES) do
+    for _, amount in ipairs({ DAMAGE, MISS, BLOCK }) do
+      local ev = evidence.new()
+      at = at + 1
+      check(evidence.record_damage(ev, damage(MOB, ME, kind, SPELL_NONE, amount), ME, at) ~= true, "passes through")
+      eq(ev.swing[MOB], at, "melee type " .. kind .. " damage " .. amount .. " recorded")
+    end
+  end
+  local T = evidence.DAMAGE_TYPE
+  for _, kind in ipairs({ T.CRUSH, T.SLASH, T.HAND_TO_HAND, T.BACKSTAB, T.BASH, T.STRIKE, T.STRIKE_ALT,
+                          T.KICK, T.PIERCE, T.FRENZY }) do
+    eq(evidence.MELEE_TYPES[kind], true, "melee set holds " .. kind)
+  end
+end)
+
+case("reach_evidence: spells, DoTs, damage shields and ranged do not count", function()
+  local T = evidence.DAMAGE_TYPE
+  local ev = evidence.new()
+  local packets = {
+    { damage(MOB, ME, T.SPELL, SPELL_ID, DAMAGE), "nuke landing" },
+    { damage(MOB, ME, T.SPELL, SPELL_ID, MISS), "detrimental or DoT landing for zero" },
+    { damage(MOB, ME, T.SPELL, SPELL_ID, BLOCK), "negative spell damage" },
+    { damage(MOB, ME, T.ARCHERY), "archery" },
+    { damage(MOB, ME, T.THROW), "throw" },
+    { damage(MOB, ME, ENV_FALL), "environmental" },
+    { damage(MOB, ME, ABOVE_SPELL), "type above spell" },
+  }
+  for _, p in ipairs(packets) do
+    check(evidence.record_damage(ev, p[1], ME, 1000) ~= true, p[2] .. " passes through")
+  end
+  eq(count(ev.swing), 0, "none of them recorded")
+  eq(evidence.MELEE_TYPES[T.SPELL], nil, "spell excluded")
+  eq(evidence.MELEE_TYPES[T.ARCHERY], nil, "archery excluded")
+  eq(evidence.MELEE_TYPES[T.THROW], nil, "throw excluded")
 end)
