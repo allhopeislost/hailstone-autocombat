@@ -30,6 +30,7 @@ function M.defaults()
       hold_autoskill = true,      -- the Ability Book's autoskill waits while Auto Combat runs
       action_gap = 0.4,           -- seconds between two actions
       song_rows_stop = false,     -- a bard: Spells rows may stop a repeating song (and a twist); off: they wait
+      memorize_spells = false,    -- memorize the Spells rows into the gems, in their order, while it runs
     },
     targeting = {
       priority = "lowest_hp",

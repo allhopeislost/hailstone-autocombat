@@ -901,6 +901,44 @@ local function details(list, rows, x, y, w, h, s)
   ui.EndChild()
 end
 
+local MEM_BAR_GAP = 6 -- between the memorizing bar and the rows, at UI scale 1
+
+-- The Spells page's memorizing: the setting, Memorize now and what it does, and a warning for spells past the last
+-- gem (and those not in the spell book, whose gem is left as it is). Returns where the rows start.
+local function memorizeBar(x, y, w, s)
+  local m = live.st.memorize
+  ui.SetCursorScreenPos(x, y)
+  local on = S.general.memorize_spells == true
+  if m and not m.supported then ui.BeginDisabled(true) end
+  local v = check("Memorize these spells, in this order##acmem", on)
+  if v ~= nil then set("general.memorize_spells", v) end
+  tip("While Auto Combat runs and nothing is fighting you, the spells that are on go into your spell gems in the"
+    .. " rows' order, one gem at a time (you sit with the spell book open until it is done).")
+  ui.SameLine()
+  if ui.SmallButton("Memorize now##acmemnow") and live.P then live.P.command("memorize_now") end
+  tip("Memorize them now, also while Auto Combat is paused")
+  if m and not m.supported then ui.EndDisabled() end
+  local status = not m and "" or not m.supported and "Needs Hailstone 0.7.4-beta or newer."
+    or m.status or (m.gems .. " gems")
+  note(status)
+  if m and m.supported and #(m.extra or {}) > 0 then
+    local wc = C.danger
+    ui.PushTextWrapPos(0)
+    ui.TextColored(wc[1], wc[2], wc[3], 1, string.format("%d spells for %d gems: %s %s no gem, so %s.",
+      m.gems + #m.extra, m.gems, table.concat(m.extra, ", "), #m.extra == 1 and "gets" or "get",
+      #m.extra == 1 and "it never fires" or "they never fire"))
+    ui.PopTextWrapPos()
+  end
+  if m and m.supported and #(m.missing or {}) > 0 then
+    note("Not in your spell book (their gems are left as they are): " .. table.concat(m.missing, ", "))
+  end
+  if m and m.supported and #(m.too_high or {}) > 0 then
+    note("Above your level (their gems are left as they are until you reach it): " .. table.concat(m.too_high, ", "))
+  end
+  local _, ny = ui.GetCursorScreenPos()
+  return ny + MEM_BAR_GAP * s
+end
+
 local function rowsPage(list, s, h)
   readBooks(false)
   local rows = S[list]
@@ -930,8 +968,9 @@ local function rowsPage(list, s, h)
   if #rows > 1 then
     T.Text(x + w, y + (bh - th) / 2, "first ready row fires; drag to reorder", C.faint, T.font.small, "right")
   end
-  -- the rotation at the left, the selected row at the right
   local top = y + bh + 10 * s
+  if spells then top = memorizeBar(x, top, w, s) end
+  -- the rotation at the left, the selected row at the right
   local bodyH = h - (top - y) - 4 * s
   local listW = math.max(260 * s, math.floor(w * 0.44))
   ui.SetCursorScreenPos(x, top)

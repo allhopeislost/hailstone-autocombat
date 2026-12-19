@@ -10,9 +10,14 @@ local function session(store, w, other)
   local command
   local io = fake.io()
   local ui = {}
-  local hs = { chat = noop, menu = noop, player = value({}), server_rule = noop, ui_function = function(k, fn) ui[k] = fn end,
+  local hs = { chat = io.cmd, menu = noop, player = value({}), server_rule = noop, ui_function = function(k, fn) ui[k] = fn end,
     hold_autoskill = noop }
-  local me = { Name = value("Test") }
+  local me = { Name = value("Test"), CastTimeLeft = value(0), NumGems = value(8), Level = value(42),
+    Gem = value({ Name = noop }), Casting = noop, Moving = value(false), CombatState = value("ACTIVE"),
+    Book = function(k)
+      if type(k) == "string" then return value(1) end
+      return { Level = value(1) }
+    end }
   local mq = { TLO = { Me = me, EverQuest = { Server = value("Test"), GameState = value("INGAME") } },
     gettime = value(1000), cmd = io.cmd, bind = function(_, fn) command = fn end, delay = coroutine.yield }
   local modules = { lfs = {
@@ -62,4 +67,28 @@ case("session: character copy reads the active profile and still accepts flat se
     fake.world(), profiles.save(src))
   check(not ui.copy_from("Test_Other.lua", { "general" }).ok, "invalid profile rejected")
   eq(ui.settings().general.action_gap, 1, "existing value preserved")
+end)
+
+case("session: safety pauses preempt memorizing before and during a pass", function()
+  local store = profiles.load({ rest = { stop_hp = 25 }, general = { memorize_spells = true },
+    spells = { { name = "Heal", kind = "spell", target = "self" } } }, settings.repair)
+  for _, reason in ipairs({ "low", "dead", "forbidden" }) do
+    local w = fake.world()
+    local tick, _, io, ui = session(store, w)
+    if reason ~= "low" then
+      tick()
+      check(io.has('/memspell 1 "Heal"'), "started while safe")
+    end
+    io.clear()
+    if reason == "low" then w.me.hp = 10
+    elseif reason == "dead" then w.me.dead = true
+    else w.allowed.manual = false end
+    ui.command("memorize_now")
+    tick()
+    check(not io.has('/memspell 1 "Heal"'), "no cast on " .. reason)
+    check(table.concat(io.lines, "|"):find("Auto Combat: ", 1, true), "paused on " .. reason)
+    w.me.hp, w.me.dead, w.allowed.manual = 100, false, true
+    tick()
+    check(not io.has('/memspell 1 "Heal"'), "stays paused")
+  end
 end)

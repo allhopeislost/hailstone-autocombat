@@ -872,18 +872,23 @@ end
 
 -- ---------------------------------------------------------------- the tick
 
-function M.tick(e, world, s, io)
-  if not e.running then return end
+-- Memorizing can occupy a whole tick, so the script checks these stops before starting a gem too.
+function M.pause_reason(world, s)
   if not world.in_game then return end
+  local me = world.me
+  if me.dead then return "you died; paused" end
+  if s.rest.stop_hp > 0 and (me.hp or 100) < s.rest.stop_hp then
+    return string.format("your health fell below %d%%; paused", s.rest.stop_hp)
+  end
+  if world.allowed[s.mode] == false then return "this server does not allow " .. s.mode .. " mode" end
+end
+
+function M.tick(e, world, s, io)
+  if not e.running or not world.in_game then return end
+  local why = M.pause_reason(world, s)
+  if why then return M.pause(e, io, why) end
   read_song(e, world, s)
   local me = world.me
-  if me.dead then return M.pause(e, io, "you died; paused") end
-  if s.rest.stop_hp > 0 and (me.hp or 100) < s.rest.stop_hp then
-    return M.pause(e, io, string.format("your health fell below %d%%; paused", s.rest.stop_hp))
-  end
-  if world.allowed[s.mode] == false then
-    return M.pause(e, io, "this server does not allow " .. s.mode .. " mode")
-  end
   release(e, world, io)
   if me.casting then hold(e, world, s, io) end
   world.fighting = false

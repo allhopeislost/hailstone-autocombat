@@ -190,3 +190,8 @@ case("settings: the window's pet hunt limits are the settings' own", function()
   eq(tonumber(lo), settings.PET_MIN, "the lower limit")
   eq(tonumber(hi), settings.PET_REACH, "the pet's reach")
 end)
+
+case("settings: memorizing the Spells rows is off by default", function()
+  eq(settings.repair({}).general.memorize_spells, false, "off")
+  eq(settings.repair({ general = { memorize_spells = true } }).general.memorize_spells, true, "kept on")
+end)
