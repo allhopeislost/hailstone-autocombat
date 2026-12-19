@@ -1335,29 +1335,27 @@ local function reach_corner_walk(given, idle)
   local s, e, io, w = reach_fight(given, { los = false },
     { me = { combat = true, hp = 30 }, spells = REACH_HEAL_SPELLS })
   io.clear()
-  run_for(e, w, s, io, REACH_FIRST_MS)
-  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer first")
+  run_for(e, w, s, io, REACH_FIRST_MS - REACH_TICK_MS)
   check(io.has("/cast 1"), "the rows fire before the walk")
-  w.nav_active = not idle
   io.clear()
-  run_for(e, w, s, io, reach_ladder.RETRY_MS)
-  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE, "then walks round")
+  run_for(e, w, s, io, REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE, "walks round first")
+  w.nav_active = not idle
   io.clear()
   return s, e, io, w
 end
 
-case("engine: reposition, a mob round a corner: closer after the wait, then a walk round and the stick again", function()
+case("engine: reposition, a mob round a corner: a walk round after the wait, the stick again, then closer", function()
   local s, e, io, w = reach_fight(nil, { los = false })
   io.clear()
   run_for(e, w, s, io, REACH_FIRST_MS - REACH_TICK_MS)
   eq(#sticks(io), 0, "nothing before reposition_after")
   run_for(e, w, s, io, REACH_TICK_MS)
-  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer")
-  check(logged(e, "Cannot hit a gnoll (not in sight): moving closer"), "says why: " .. e.last)
+  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE, "walks round first")
+  check(logged(e, "Cannot hit a gnoll (not in sight): walking round over the mesh"), "says why: " .. e.last)
   eq(e.status, "Fighting a gnoll (repositioning)", "the status")
 
   s, e, io, w = reach_corner_walk()
-  check(logged(e, "Cannot hit a gnoll (not in sight): walking round over the mesh"), "says so: " .. e.last)
   run_for(e, w, s, io, reach_ladder.WALK_MS - REACH_TICK_MS)
   eq(#sticks(io), 0, "the walk once, no stick while walking: " .. table.concat(sticks(io), ", "))
   check(not io.has("/cast 1"), "the rows wait while walking")
@@ -1370,7 +1368,12 @@ case("engine: reposition, a mob round a corner: closer after the wait, then a wa
   io.clear()
   run_for(e, w, s, io, REACH_TICK_MS)
   check(io.has("/cast 1"), "the rows fire again")
-  -- Still no sight: the other side is tried, then it gives up: nothing moves any more, so no "(repositioning)".
+  -- Still no sight: a step closer after the retry gap.
+  io.clear()
+  run_for(e, w, s, io, reach_ladder.RETRY_MS - REACH_TICK_MS)
+  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "steps closer")
+  check(logged(e, "Cannot hit a gnoll (not in sight): moving closer"), "says so: " .. e.last)
+  -- Then the other side is tried, then it gives up: nothing moves any more, so no "(repositioning)".
   local gave_up = run_until(e, w, s, io, REACH_LONG_MS, function() return logged(e, "giving up for now") end)
   check(gave_up, "gives up after the last rung")
   eq(e.status, "Cannot reach a gnoll", "the status after giving up")
@@ -1528,7 +1531,8 @@ case("engine: reposition counts a stick the client does not report on as its own
   w.me.moving = true
   io.clear()
   run_for(e, w, s, io, REACH_FIRST_MS)
-  eq(table.concat(sticks(io), ", "), "/stick id 9 3", "acts while moving with the stick")
+  eq(table.concat(sticks(io), ", "), "/nav id 9 distance=" .. reach_ladder.WALK_DISTANCE,
+    "acts while moving with the stick")
 end)
 
 case("engine: reposition is bounded on a flapping mob; a forced mob gets the ladder and is never dropped", function()

@@ -1,5 +1,5 @@
 -- Auto Combat: the reach ladder. Pure state machine that turns the reach verdict (lib/reach_verdict.lua) into
--- one movement step at a time: confirm a bad verdict, then climb the rungs closer / other side / walk, then
+-- one movement step at a time: confirm a bad verdict, then climb the rungs (closer, other side, walk), then
 -- give up, cool down and try another round. It only reports actions; the engine sends the commands.
 -- No mq, no io, no globals. All times are milliseconds.
 local M = {}
@@ -15,8 +15,10 @@ M.FAR_WALK_DISTANCE = 40
 -- Verdicts that start or continue the ladder. "ok" and "closing" are not bad.
 local BAD = { far = true, height = true, sight = true, silent = true }
 
--- Rung order by reason: walking round matters more than the side when there is no sight.
-local SIGHT_RUNGS = { "closer", "walk", "flip" }
+-- Rung order by reason. With no sight (a door, a wall) only walking round really helps, so it comes first.
+-- A silent fight may be the same door or just a bad spot: step closer first, then walk round before the other side.
+local SIGHT_RUNGS = { "walk", "closer", "flip" }
+local SILENT_RUNGS = { "closer", "walk", "flip" }
 local OTHER_RUNGS = { "closer", "flip", "walk" }
 -- Too far (or too high) and beyond stick range: walk over the mesh first; the side does not help at that range.
 local FAR_RUNGS = { "walk", "closer" }
@@ -24,6 +26,7 @@ local FAR_REASONS = { far = true, height = true }
 
 local function rung_order(reason, distance)
   if reason == "sight" then return SIGHT_RUNGS end
+  if reason == "silent" then return SILENT_RUNGS end
   if FAR_REASONS[reason] and distance and distance > M.FAR_WALK_DISTANCE then return FAR_RUNGS end
   return OTHER_RUNGS
 end

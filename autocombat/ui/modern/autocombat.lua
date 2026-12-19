@@ -1353,8 +1353,8 @@ local function generalPage(s)
     "Not for a bard. Needs Hailstone 0.7.4-beta or newer.")
   v = check("Reposition when I cannot hit my target##acrepos", g.reposition)
   if v ~= nil then set("general.reposition", v) end
-  tip("After a few seconds without a hit it steps closer, tries the other side, then walks round to the mob. "
-    .. "Manual partial never moves you.")
+  tip("After a few seconds without a hit it steps closer, tries the other side and walks round to the mob; "
+    .. "out of sight it walks round first. Only with the stick on. Manual partial never moves you.")
   if g.reposition and B then
     local ra, rc = B.reposition_after, B.reposition_close
     ui.SameLine()

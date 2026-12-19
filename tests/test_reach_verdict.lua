@@ -89,7 +89,7 @@ case("reach_verdict: silent only with the evidence channel, melee and auto attac
   eq(verdict.assess(me(), mob(), evidence(true), NOW, CFG, young), "ok", "fight younger than the silent time")
 end)
 
-case("reach_verdict: not judged while casting, feigned, dead, in grace or before auto attack", function()
+case("reach_verdict: not judged while casting, feigned, dead or in grace, with or without auto attack", function()
   local bad = mob({ los = false })
   eq(verdict.assess(me({ casting = true }), bad, nil, NOW, CFG, ctx()), "ok", "casting")
   eq(verdict.assess(me({ feigned = true }), bad, nil, NOW, CFG, ctx()), "ok", "feigned")
