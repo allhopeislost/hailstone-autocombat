@@ -314,7 +314,10 @@ local function summary(r)
   if (r.recast or 0) > 0 then parts[#parts + 1] = "every " .. seconds(r.recast) .. (r.per_target and " each" or "") end
   local n, off = #r.conditions, 0
   for _, c in ipairs(r.conditions) do if c.enabled == false then off = off + 1 end end
-  if n == 1 then parts[#parts + 1] = describe(r.conditions[1]) .. (off == 1 and " (off)" or "")
+  if n == 1 then
+    local c = r.conditions[1]
+    local more = #(c.any or {}) > 0 and (" (or " .. #c.any .. " more)") or ""
+    parts[#parts + 1] = describe(c) .. more .. (off == 1 and " (off)" or "")
   elseif n > 1 then parts[#parts + 1] = n .. " conditions" .. (off > 0 and (" (" .. off .. " off)") or "") end
   return table.concat(parts, DOT)
 end
@@ -510,6 +513,9 @@ local function rotation(list, rows, w, h, s)
       local lines = { "Fires when:" }
       for _, c in ipairs(r.conditions) do
         lines[#lines + 1] = "  " .. describe(c) .. (c.enabled == false and "  (off)" or "")
+        for _, o in ipairs(c.any or {}) do
+          lines[#lines + 1] = "      or " .. describe(o) .. ((o.enabled == false or c.enabled == false) and "  (off)" or "")
+        end
       end
       ui.SetTooltip(table.concat(lines, "\n"))
     end
@@ -606,82 +612,162 @@ local function veil(x0, y0, y1, s)
   ui.DrawRectFilled(x0, y0, x1, y1, w[1], w[2], w[3], 1 - COND_OFF_SHOWN, COND_VEIL_ROUND * s)
 end
 
-local function conditionEditor(list, row, rows, s)
-  local remove = nil
-  local avail = ui.GetContentRegionAvail() - (COND_SWITCH_W + COND_SWITCH_GAP) * s
+-- An "or" group: its lines sit under the line they belong to, indented, each with "or" in front.
+local COND_OR_INDENT = 18                   -- the group's indent, at UI scale 1
+local COND_OR_LABEL = "or"
+local COND_OR_ADD = "+ or"                  -- the button that adds an alternative
+local COND_OR_LABEL_GAP = 6                 -- between "or" and the alternative's switch
+local COND_BUTTON_PAD = 4                   -- a small button's padding on each side (ImGui's FramePadding.x;
+                                            -- exact at HUD and window scale 1, which scale the font, not the padding)
+local COND_X_W = 24                         -- room kept for a line's x
+local COND_MIN_W = 120                      -- the line's combos and value never get less than this together
+local COND_SHARES = { who = 0.26, what = 0.34, op = 0.14 } -- the rest is the value's
+local COND_OR_MAX = 8                       -- alternatives on one line, as lib/settings.lua (M.MAX_ALTERNATIVES) keeps
+
+-- One condition line: its switch, who, what, the comparison and the value, then (orAdd) a "+ or" button and x.
+-- holder[i] is the condition; a new subject or property replaces it there (keeping its switch and its group).
+-- Returns "remove" or "or" for the button clicked. veiled: the line above it is off (its group is off too); veilX: where
+-- the veil starts when that is left of the switch (an alternative's "or").
+local function conditionLine(list, rows, holder, i, avail, s, orAdd, veiled, veilX)
+  local c = holder[i]
   local gap = 4 * s
-  local wWho, wWhat, wOp = avail * 0.24, avail * 0.33, avail * 0.13
-  local wVal = avail - wWho - wWhat - wOp - 4 * gap - 24 * s
-  for i, c in ipairs(row.conditions) do
-    ui.PushID("accond" .. i)
-    local on, lx, ly = conditionSwitch(c, list, rows, s)
-    local who = combo("##who", cat.subjects, c.who, wWho)
-    local _, _, _, fy1 = ui.GetItemRect()
-    if who and who ~= c.who then
-      row.conditions[i] = fresh(who, cat.properties[who][1])
-      row.conditions[i].enabled = c.enabled -- an off condition stays off
-      push(list, rows)
-    end
+  -- The fixed parts first (the gaps, x, "+ or"), then the rest shared out.
+  local orW = orAdd and (ui.CalcTextSize(COND_OR_ADD) + 2 * COND_BUTTON_PAD * s + gap) or 0
+  local inner = math.max(avail - 4 * gap - COND_X_W * s - orW, COND_MIN_W * s)
+  local wWho, wWhat, wOp = inner * COND_SHARES.who, inner * COND_SHARES.what, inner * COND_SHARES.op
+  local wVal = inner - wWho - wWhat - wOp
+  local clicked = nil
+  local on, lx, ly = conditionSwitch(c, list, rows, s)
+  local who = combo("##who", cat.subjects, c.who, wWho)
+  local _, _, _, fy1 = ui.GetItemRect()
+  if who and who ~= c.who then
+    local n = fresh(who, cat.properties[who][1])
+    n.enabled, n.any = c.enabled, c.any -- an off condition stays off; its group stays
+    holder[i] = n
+    push(list, rows)
+  end
+  ui.SameLine(0, gap)
+  local props = cat.properties[c.who] or {}
+  local what = combo("##what", props, c.what, wWhat)
+  local prop
+  for _, p in ipairs(props) do if p.id == (what or c.what) then prop = p end end
+  if what and what ~= c.what and prop then
+    local n = fresh(c.who, prop)
+    n.enabled, n.any = c.enabled, c.any
+    holder[i] = n
+    c = n
+    push(list, rows)
+  end
+  if prop then
     ui.SameLine(0, gap)
-    local props = cat.properties[c.who] or {}
-    local what = combo("##what", props, c.what, wWhat)
-    local prop
-    for _, p in ipairs(props) do if p.id == (what or c.what) then prop = p end end
-    if what and what ~= c.what and prop then
-      local was = c.enabled
-      row.conditions[i] = fresh(c.who, prop)
-      c = row.conditions[i]
-      c.enabled = was -- an off condition stays off
-      push(list, rows)
-    end
-    if prop then
+    local ops = {}
+    for _, o in ipairs(cat.ops[prop.kind]) do ops[#ops + 1] = { o, o } end
+    local op = combo("##op", ops, c.op, prop.kind == "bool" and (wOp + wVal + gap) or wOp)
+    if op then c.op = op push(list, rows) end
+    if prop.kind == "buff" then
       ui.SameLine(0, gap)
-      local ops = {}
-      for _, o in ipairs(cat.ops[prop.kind]) do ops[#ops + 1] = { o, o } end
-      local op = combo("##op", ops, c.op, prop.kind == "bool" and (wOp + wVal + gap) or wOp)
-      if op then c.op = op push(list, rows) end
-      if prop.kind == "buff" then
-        ui.SameLine(0, gap)
-        ui.SetNextItemWidth(wVal)
-        local text, changed = ui.InputTextWithHint("##val", "buff name", c.value or "", 64)
-        if changed then c.value = text push(list, rows) end
-      elseif prop.kind == "count" then
-        -- how many, and within what distance of the subject
-        ui.SameLine(0, gap)
-        local v = number("##val", c.value or 0, 40 * s, 0, 100)
-        if v then c.value = v push(list, rows) end
-        tip("How many mobs")
-        ui.SameLine(0, gap)
-        local cx, cy = ui.GetCursorPos()
-        ui.SetCursorPos(cx, cy + 3 * s)
-        caption("in")
-        ui.SameLine(0, gap)
-        ui.SetCursorPos(ui.GetCursorPos(), cy)
-        local rad = number("##rad", c.radius or prop.radius or 30, math.max(36 * s, wVal - 40 * s - T.TextSize("in", T.font.small) - 2 * gap), 1, 300)
-        if rad then c.radius = rad push(list, rows) end
-        tip("Within this distance of " .. (c.who == "me" and "you" or "the target")
-          .. " (a spell's AE range is in its Info window)")
-      elseif prop.kind ~= "bool" then
-        ui.SameLine(0, gap)
-        local v = number("##val", c.value or 0, wVal)
-        if v then c.value = v push(list, rows) end
-      end
+      ui.SetNextItemWidth(wVal)
+      local text, changed = ui.InputTextWithHint("##val", "buff name", c.value or "", 64)
+      if changed then c.value = text push(list, rows) end
+    elseif prop.kind == "count" then
+      -- how many, and within what distance of the subject
+      ui.SameLine(0, gap)
+      local v = number("##val", c.value or 0, 40 * s, 0, 100)
+      if v then c.value = v push(list, rows) end
+      tip("How many mobs")
+      ui.SameLine(0, gap)
+      local cx, cy = ui.GetCursorPos()
+      ui.SetCursorPos(cx, cy + 3 * s)
+      caption("in")
+      ui.SameLine(0, gap)
+      ui.SetCursorPos(ui.GetCursorPos(), cy)
+      local rad = number("##rad", c.radius or prop.radius or 30, math.max(36 * s, wVal - 40 * s - T.TextSize("in", T.font.small) - 2 * gap), 1, 300)
+      if rad then c.radius = rad push(list, rows) end
+      tip("Within this distance of " .. (c.who == "me" and "you" or "the target")
+        .. " (a spell's AE range is in its Info window)")
+    elseif prop.kind ~= "bool" then
+      ui.SameLine(0, gap)
+      local v = number("##val", c.value or 0, wVal)
+      if v then c.value = v push(list, rows) end
     end
+  end
+  if orAdd then
     ui.SameLine(0, gap)
-    if ui.SmallButton("x") then remove = i end
-    tip("Remove this condition")
-    if not on then veil(lx, ly, fy1, s) end
+    if ui.SmallButton(COND_OR_ADD) then clicked = "or" end
+    tip("Add an alternative under this condition: this one or that one must hold")
+  end
+  ui.SameLine(0, gap)
+  if ui.SmallButton("x") then clicked = "remove" end
+  tip(orAdd and c.any and "Remove this condition (the first \"or\" moves up)" or "Remove this condition")
+  if not on or veiled then veil(veilX or lx, ly, fy1, s) end
+  return clicked
+end
+
+-- A line's "or" group, under it: indented, "or" in front of each. Returns the index of an alternative to remove.
+local function orGroup(list, rows, c, avail, s, veiled)
+  local remove = nil
+  local indent = COND_OR_INDENT * s
+  local lw = T.TextSize(COND_OR_LABEL, T.font.small) + COND_OR_LABEL_GAP * s
+  for j = 1, #c.any do
+    ui.PushID("acor" .. j)
+    local x, y = ui.GetCursorScreenPos()
+    T.Text(x + indent, y + COND_SWITCH_DROP * s, COND_OR_LABEL, C.accent, T.font.small)
+    ui.SetCursorScreenPos(x + indent + lw, y)
+    if conditionLine(list, rows, c.any, j, avail - indent - lw, s, false, veiled, x + indent) == "remove" then
+      remove = j
+    end
     ui.PopID()
   end
-  if remove then
-    table.remove(row.conditions, remove)
+  return remove
+end
+
+local function conditionEditor(list, row, rows, s)
+  local remove, addOr, removeOr = nil, nil, nil
+  local avail = ui.GetContentRegionAvail() - (COND_SWITCH_W + COND_SWITCH_GAP) * s
+  for i, c in ipairs(row.conditions) do
+    ui.PushID("accond" .. i)
+    local canOr = #(c.any or {}) < COND_OR_MAX
+    local clicked = conditionLine(list, rows, row.conditions, i, avail, s, canOr, false)
+    if clicked == "remove" then remove = i elseif clicked == "or" then addOr = i end
+    c = row.conditions[i]
+    if c.any then
+      local j = orGroup(list, rows, c, avail, s, c.enabled == false)
+      if j then removeOr = { i, j } end
+    end
+    ui.PopID()
+  end
+  if addOr then
+    -- A new alternative like its line (the same subject and property), so only the value needs changing.
+    local c = row.conditions[addOr]
+    local p
+    for _, q in ipairs(cat.properties[c.who] or {}) do if q.id == c.what then p = q end end
+    local n = p and fresh(c.who, p) or { who = "me", what = "hp", op = "<", value = 50 }
+    c.any = c.any or {}
+    c.any[#c.any + 1] = n
+    push(list, rows)
+  elseif removeOr then
+    local c = row.conditions[removeOr[1]]
+    table.remove(c.any, removeOr[2])
+    if #c.any == 0 then c.any = nil end
+    push(list, rows)
+  elseif remove then
+    -- A line with a group: its first alternative takes its place and keeps the rest, with its own switch (so an
+    -- alternative that was on counts again, though the line above it was off).
+    local c = row.conditions[remove]
+    if c.any and #c.any > 0 then
+      local first = table.remove(c.any, 1)
+      first.any = #c.any > 0 and c.any or nil
+      row.conditions[remove] = first
+    else
+      table.remove(row.conditions, remove)
+    end
     push(list, rows)
   end
   if ui.SmallButton("+ Condition##ac" .. list) then
     row.conditions[#row.conditions + 1] = { who = "me", what = "hp", op = "<", value = 50 }
     push(list, rows)
   end
-  tip("Every condition that is on must hold for the row to fire")
+  tip("Every condition that is on must hold for the row to fire; one with an \"or\" group holds when it or one of its group does")
 end
 
 -- The selected row: its spell or ability as the book shows it (icon, numbers), then what makes it fire.

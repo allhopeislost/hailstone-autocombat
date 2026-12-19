@@ -78,10 +78,28 @@ function M.holds(c, world)
   return compare(subject[c.what], c.op, tonumber(c.value))
 end
 
--- Every condition that is on holds (an off one, enabled false, is kept in the row but not counted).
+-- Whether a line has an "or" alternative that is on.
+function M.has_alternative(c)
+  for _, a in ipairs(c.any or {}) do
+    if a.enabled ~= false then return true end
+  end
+  return false
+end
+
+-- A condition line with its "or" alternatives (c.any): it holds when the line holds or one of them that is on does.
+-- The caller leaves out a line that is off, and with it its alternatives.
+function M.holds_line(c, world)
+  if M.holds(c, world) then return true end
+  for _, a in ipairs(c.any or {}) do
+    if a.enabled ~= false and M.holds(a, world) then return true end
+  end
+  return false
+end
+
+-- Every condition line that is on holds (an off one, enabled false, is kept in the row but not counted).
 function M.all(conditions, world)
   for _, c in ipairs(conditions or {}) do
-    if c.enabled ~= false and not M.holds(c, world) then return false end
+    if c.enabled ~= false and not M.holds_line(c, world) then return false end
   end
   return true
 end

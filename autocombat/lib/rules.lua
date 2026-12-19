@@ -63,8 +63,9 @@ function M.watches_debuff(row, world)
   end
   if not own or own == "" then return nil end
   for _, c in ipairs(row.conditions or {}) do
+    -- With an "or" alternative it is not required, so not the watched check.
     if c.enabled ~= false and c.who == "target" and c.what == "mybuff" and c.op == "lacks"
-        and tostring(c.value or ""):lower() == own:lower() then
+        and tostring(c.value or ""):lower() == own:lower() and not conditions.has_alternative(c) then
       return c
     end
   end
@@ -114,7 +115,7 @@ function M.blocker(list, i, row, world, memory)
     skip = watched
   end
   for _, c in ipairs(row.conditions or {}) do
-    if c ~= skip and c.enabled ~= false and not conditions.holds(c, world) then return "conditions" end
+    if c ~= skip and c.enabled ~= false and not conditions.holds_line(c, world) then return "conditions" end
   end
   return ""
 end
