@@ -122,6 +122,18 @@ Info for the spell's own window; then on whom, when, the recast and the conditio
 your spell book or the Ability Book as icon tiles to pick from, with a search and filters (memorized, beneficial,
 detrimental; AAs, combat abilities, skills). A spell added this way starts with the same guess as Import spell bar.
 
+**Memorize these spells, in this order** on the Spells page does the other way round: while Auto Combat runs and
+nothing is fighting you (no mob on you, no cast, no walk), it memorizes the Spells rows that are on into your spell
+gems, in the rows' order: the first spell into gem 1, the next into gem 2, and so on, each spell once. It does one
+gem at a time (the client sits you down with the spell book open for each) and leaves a gem that already holds the
+right spell alone; a spell that sits in another gem is taken out of that one first. A spell that cannot go into a
+gem yet keeps its place (its gem is left as it is, and the page names it): one that is not in your spell book, or
+one above your level (some servers, Project Triune among them, let you scribe a spell before its level; it is
+memorized once you reach it). When there are more spells than gems, the page says which get no gem: those never
+fire. Gems after the last spell are left as they are. **Memorize now** does it at once, also while Auto Combat is
+paused. When a gem is not filled within 30 seconds (an item on your cursor, say), memorizing stops until the
+settings change or you click Memorize now again. It needs Hailstone 0.7.4-beta or newer (`/memspell`).
+
 **Import spell bar** on the Spells page adds a row for each memorized spell, in gem order, as a starting point to
 change: harmful spells on the fight target in combat, buffs on you when you lack them, heals on you under 60% health,
 pet buffs on your pet again once they run out. A harmful spell that lasts (a damage over time or a debuff) gets

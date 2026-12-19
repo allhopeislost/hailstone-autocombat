@@ -31,6 +31,7 @@ local world_mod = require('lib.world')
 local rules = require('lib.rules')
 local mobcon = require('lib.mobcon')
 local whitelist = require('lib.whitelist')
+local memorize = require('lib.memorize')
 
 local NAME = "autocombat"
 local TICK_MS = 100
@@ -44,6 +45,9 @@ local settings_open = false         -- the settings window shows
 local E = engine.new()
 local held = false                  -- autoskill held
 local row_status = { spells = {}, abilities = {}, items = {} }
+local MEM = memorize.new()          -- memorizing the Spells rows into the gems
+local mem = { plan = nil, rev = -1, at = -1e9, status = nil, gems = 0, supported = false, broken = nil }
+local MEM_PLAN_MS = 1000            -- how often the plan is made again (the spell book and the gems can change)
 local spell_cache = nil
 local con_cache = mobcon.new() -- bounded, per-zone faction results from OP_Consider packets
 local can_read_consider = false
@@ -261,6 +265,60 @@ local function spell_names(refresh)
   return out
 end
 
+-- ---------------------------------------------------------------- memorizing the Spells rows
+
+local function gem_holds(gem) return mq.TLO.Me.Gem(gem).Name() end
+-- Whether a spell can go into a gem: "ok", "book" (not in the spell book) or "level" (scribed, but above the player's
+-- level: the client's /memspell then does nothing).
+-- (The book's own record of the spell: no level for this class reads as nil, and the client refuses it too.)
+local function usable(name)
+  local at = tonumber(mq.TLO.Me.Book(name)())
+  if not at then return "book" end
+  local need, mine = tonumber(mq.TLO.Me.Book(at).Level()), tonumber(mq.TLO.Me.Level()) or 0
+  if not need or need > mine then return "level" end
+  return "ok"
+end
+
+-- The plan, made again when the settings change and every MEM_PLAN_MS. /memspell came with Hailstone 0.7.4-beta,
+-- as did Me.CastTimeLeft: a number there, nothing before.
+local function memorize_plan(now)
+  if mem.plan and mem.rev == rev and now - mem.at < MEM_PLAN_MS then return end
+  if mem.rev ~= rev then memorize.reset(MEM) end
+  mem.supported = type(mq.TLO.Me.CastTimeLeft()) == "number"
+  mem.gems = tonumber(mq.TLO.Me.NumGems()) or 0
+  -- No gems known (yet): no plan, so no warning that every spell is past the last gem.
+  mem.plan = mem.gems > 0 and memorize.plan(S.spells, mem.gems, usable)
+    or { want = {}, extra = {}, missing = {}, too_high = {} }
+  mem.rev, mem.at = rev, now
+end
+
+-- Nothing in the way of memorizing: no mob on the player, no cast, no walk, not in combat.
+local function memorize_free()
+  local me = mq.TLO.Me
+  return world_mod.hater_count() == 0 and me.Casting() == nil and me.Moving() ~= true
+    and me.CombatState() ~= "COMBAT" and E.fight_id == 0
+end
+
+-- One memorizing step while Auto Combat runs with the setting on, or after Memorize now. Returns whether it is
+-- memorizing (the tick then waits: a cast or a /stand would break it off).
+local function memorize_tick(now)
+  if not loaded_for or mq.TLO.EverQuest.GameState() ~= "INGAME" or mem.broken == rev then
+    memorize.drop(MEM) -- zoning closes the book: a gem it waited for starts again afterwards
+    mem.status = nil
+    return false
+  end
+  memorize_plan(now)
+  if not mem.supported or mem.broken == rev or not (MEM.asked or (E.running and S.general.memorize_spells)) then
+    memorize.drop(MEM)
+    mem.status = nil
+    return false
+  end
+  local status, line = memorize.step(MEM, mem.plan, mem.gems, gem_holds, memorize_free, now, act)
+  if line then engine.note(E, line, act) end
+  mem.status = status
+  return status ~= nil
+end
+
 -- ---------------------------------------------------------------- the window's functions
 
 hs.ui_function("state", function()
@@ -285,6 +343,14 @@ hs.ui_function("state", function()
     rev = rev,
     allowed = allowed(),
     rows = row_status,
+    memorize = mem.plan and {
+      supported = mem.supported,
+      gems = mem.gems,
+      extra = mem.plan.extra,
+      missing = mem.plan.missing,
+      too_high = mem.plan.too_high,
+      status = mem.status,
+    } or nil,
     character = loaded_for ~= nil,
     zone = whitelist.zone(mq.TLO.Zone.ShortName()) or "",
     target_name = (function()
@@ -385,6 +451,9 @@ hs.ui_function("command", function(what, arg)
   elseif what == "clear_camp" then S.hunter.camp = nil changed()
   elseif what == "import_autoskill" then return import_autoskill()
   elseif what == "import_spellbar" then return import_spellbar()
+  elseif what == "memorize_now" then
+    MEM.asked = true
+    memorize.reset(MEM)
   end
   return true
 end)
@@ -459,7 +528,16 @@ while true do
   if E.burn and engine.burn_tick(E, w and #w.haters or world_mod.hater_count(), act) then
     say("burn over: the extended target list is clear.")
   end
-  if w then
+  local mem_ok, memorizing = pcall(memorize_tick, mq.gettime())
+  if not mem_ok then
+    -- Once, and not again until the settings change.
+    MEM.asked, MEM.active, mem.status, mem.broken = false, nil, nil, rev
+    say("memorizing stopped by an error: " .. tostring(memorizing))
+    memorizing = false
+  end
+  if memorizing then
+    E.status = mem.status -- the tick waits: a cast or a /stand would break it off
+  elseif w then
     w.burn = E.burn
     w.me.burning = E.burn
     local ok, err = pcall(engine.tick, E, w, S, act)

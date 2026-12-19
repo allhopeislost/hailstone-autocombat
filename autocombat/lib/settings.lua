@@ -28,6 +28,7 @@ function M.defaults()
       pet_attack = true,          -- send the pet on each new fight target
       hold_autoskill = true,      -- the Ability Book's autoskill waits while Auto Combat runs
       action_gap = 0.4,           -- seconds between two actions
+      memorize_spells = false,    -- memorize the Spells rows into the gems, in their order, while it runs
     },
     targeting = {
       priority = "lowest_hp",

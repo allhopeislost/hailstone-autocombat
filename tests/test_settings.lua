@@ -144,3 +144,8 @@ case("settings: Mob Con defaults allow all and repaired settings preserve exclus
   s = settings.set(s, "targeting.mob_cons.Threateningly", false)
   eq(s.targeting.mob_cons.Threateningly, false, "individual toggle persists")
 end)
+
+case("settings: memorizing the Spells rows is off by default", function()
+  eq(settings.repair({}).general.memorize_spells, false, "off")
+  eq(settings.repair({ general = { memorize_spells = true } }).general.memorize_spells, true, "kept on")
+end)

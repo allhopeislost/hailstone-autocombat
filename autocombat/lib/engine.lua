@@ -630,4 +630,7 @@ function M.tick(e, world, s, io)
   e.status = s.style == "partial" and "Waiting for your target" or "Waiting for a fight"
 end
 
+-- A line for the window and the log from outside the tick (the spell gems memorized, init.lua).
+function M.note(e, text, io) note(e, text, io) end
+
 return M
